@@ -1,0 +1,97 @@
+use geo::{Bearing, Destination, Distance, Geodesic, Point};
+use mlua::prelude::*;
+
+use crate::module::StatelessModule;
+
+pub struct GeoModule;
+
+impl GeoModule {
+    fn point(_lua: &Lua, (x, y): (f64, f64)) -> LuaResult<PointUserData> {
+        Ok(PointUserData { x, y })
+    }
+
+    fn distance(
+        _lua: &Lua,
+        (origin, destination): (PointUserData, PointUserData),
+    ) -> LuaResult<f64> {
+        Ok(Geodesic.distance(origin.into(), destination.into()))
+    }
+
+    fn bearing(
+        _lua: &Lua,
+        (origin, destination): (PointUserData, PointUserData),
+    ) -> LuaResult<f64> {
+        Ok(Geodesic.bearing(origin.into(), destination.into()))
+    }
+
+    fn destination(
+        _lua: &Lua,
+        (origin, bearing, distance): (PointUserData, f64, f64),
+    ) -> LuaResult<PointUserData> {
+        let destination = Geodesic.destination(origin.into(), bearing, distance);
+        Ok(PointUserData::from(destination))
+    }
+}
+
+pub struct PointUserData {
+    x: f64,
+    y: f64,
+}
+
+impl LuaUserData for PointUserData {
+    fn add_fields<F: LuaUserDataFields<Self>>(fields: &mut F) {
+        fields.add_field_method_get("x", |_lua, this| Ok(this.x));
+        fields.add_field_method_set("x", |_lua, this, x: f64| {
+            this.x = x;
+            Ok(())
+        });
+
+        fields.add_field_method_get("y", |_lua, this| Ok(this.y));
+        fields.add_field_method_set("y", |_lua, this, y: f64| {
+            this.y = y;
+            Ok(())
+        });
+    }
+}
+
+impl Into<Point> for PointUserData {
+    fn into(self) -> Point {
+        Point::new(self.x, self.y)
+    }
+}
+
+impl From<Point> for PointUserData {
+    fn from(value: Point) -> Self {
+        PointUserData {
+            x: value.x(),
+            y: value.y(),
+        }
+    }
+}
+
+impl FromLua for PointUserData {
+    fn from_lua(value: LuaValue, _lua: &Lua) -> LuaResult<Self> {
+        if let LuaValue::UserData(d) = value {
+            let this = d.borrow::<Self>()?;
+            return Ok(PointUserData {
+                x: this.x,
+                y: this.y,
+            });
+        }
+        Err(LuaError::RuntimeError(
+            "conver to PointUserData error".to_string(),
+        ))
+    }
+}
+
+impl StatelessModule for GeoModule {
+    fn registry(lua: &Lua) -> anyhow::Result<()> {
+        lua.register_userdata_type::<PointUserData>(|_| {})?;
+        let module = lua.create_table()?;
+        module.set("point", lua.create_function(Self::point)?)?;
+        module.set("distance", lua.create_function(Self::distance)?)?;
+        module.set("bearing", lua.create_function(Self::bearing)?)?;
+        module.set("destination", lua.create_function(Self::destination)?)?;
+        Ok(())
+    }
+}

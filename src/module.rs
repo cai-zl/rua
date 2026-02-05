@@ -1,0 +1,80 @@
+use anyhow::anyhow;
+use mlua::prelude::Lua;
+
+use crate::module::prelude::*;
+
+mod cache;
+mod command;
+mod context;
+mod extension;
+mod geo;
+mod serde;
+mod log;
+mod mqtt;
+mod prelude;
+mod str;
+mod task;
+mod util;
+mod vector;
+mod file;
+mod http;
+
+/// 有状态模块
+pub trait StatefulModule {
+    fn registry(&self, lua: &Lua) -> anyhow::Result<()>;
+}
+
+/// 全局状态模块
+pub trait StaticStatefulModule {
+    fn registry(&'static self, lua: &Lua) -> anyhow::Result<()>;
+}
+
+/// 无状态模块
+pub trait StatelessModule {
+    fn registry(lua: &Lua) -> anyhow::Result<()>;
+}
+
+pub fn register_module(lua: &'static Lua) -> anyhow::Result<()> {
+    let cache_module: &'static CacheModule = Box::leak(Box::new(CacheModule::new(&lua)));
+    let mqtt_module: &'static MqttModule = Box::leak(Box::new(MqttModule::new()));
+    if let Err(e) = mqtt_module.registry(&lua) {
+        return Err(anyhow!("mqtt module load error: {}", e));
+    }
+    if let Err(e) = SerdeModule::registry(&lua) {
+        return Err(anyhow!("serde module load error: {}", e));
+    }
+    if let Err(e) = UtilModule::registry(&lua) {
+        return Err(anyhow!("util module load error: {}", e));
+    }
+    if let Err(e) = LogModule::registry(&lua) {
+        return Err(anyhow!("log module load error: {}", e));
+    }
+    if let Err(e) = cache_module.registry(&lua) {
+        return Err(anyhow!("cache module load error: {}", e));
+    }
+    if let Err(e) = TaskModule::registry(&lua) {
+        return Err(anyhow!("task module load error: {}", e));
+    }
+    if let Err(e) = VectorModule::registry(&lua) {
+        return Err(anyhow!("vector module load error: {}", e));
+    }
+    if let Err(e) = ContextModule::registry(&lua) {
+        return Err(anyhow!("context module load error: {}", e));
+    }
+    if let Err(e) = ExtensionModule::registry(&lua) {
+        return Err(anyhow!("ext module load error: {}", e));
+    }
+    if let Err(e) = StrModule::registry(&lua) {
+        return Err(anyhow!("str module load error: {}", e));
+    }
+    if let Err(e) = CommandModule::registry(&lua) {
+        return Err(anyhow!("command module load error: {}", e));
+    }
+    if let Err(e) = GeoModule::registry(&lua) {
+        return Err(anyhow!("geo module load error: {}", e));
+    }
+    if let Err(e) = FileModule::registry(&lua) {
+        return Err(anyhow!("file module load error: {}", e));
+    }
+    Ok(())
+}

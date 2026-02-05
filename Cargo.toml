@@ -1,0 +1,37 @@
+[package]
+name = "rua"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+anyhow = { version = "1" }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1" }
+tokio = { version = "1", features = ["full"] }
+rumqttc = { version = "0.24" }
+log = { version = "0.4" }
+env_logger = { version = "0.11" }
+uuid = { version = "1.18", features = ["v4"] }
+mlua = { version = "0.11", features = [
+    "lua54",
+    "vendored",
+    "serde",
+    "async",
+    "send",
+    "anyhow",
+] }
+ractor = { version = "0.15", features = ["default"] }
+time = { version = "0.3" }
+geo = { version = "0.30" }
+quick-xml = { version = "0.39", features = ["serialize"] }
+flate2 = { version = "1", features = ["zlib-rs"] }
+tar = { version = "0.4" }
+zip = { version = "7.2" }
+reqwest = { version = "0.13", features = ["form", "json", "multipart", "stream"] }
+
+[profile.release]
+strip = true
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
