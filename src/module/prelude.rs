@@ -11,3 +11,4 @@ pub use super::str::StrModule;
 pub use super::task::TaskModule;
 pub use super::util::UtilModule;
 pub use super::vector::VectorModule;
+pub use super::http::HttpModule;

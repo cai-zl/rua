@@ -7,17 +7,17 @@ mod cache;
 mod command;
 mod context;
 mod extension;
+mod file;
 mod geo;
-mod serde;
+mod http;
 mod log;
 mod mqtt;
 mod prelude;
+mod serde;
 mod str;
 mod task;
 mod util;
 mod vector;
-mod file;
-mod http;
 
 /// 有状态模块
 pub trait StatefulModule {
@@ -75,6 +75,9 @@ pub fn register_module(lua: &'static Lua) -> anyhow::Result<()> {
     }
     if let Err(e) = FileModule::registry(&lua) {
         return Err(anyhow!("file module load error: {}", e));
+    }
+    if let Err(e) = HttpModule::registry(&lua) {
+        return Err(anyhow!("http module load error: {}", e));
     }
     Ok(())
 }

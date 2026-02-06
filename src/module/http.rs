@@ -4,16 +4,15 @@ use mlua::prelude::*;
 use reqwest::{Client, Response, multipart::Form};
 use tokio::fs;
 
-use crate::{module::StatelessModule, util};
+use crate::module::StatelessModule;
 
 pub struct HttpModule;
 
 impl HttpModule {
     async fn download(url: String, path: String) -> anyhow::Result<()> {
-        let p = util::check_file_path(&path)?;
         let res = reqwest::get(url).await?;
         let data = res.bytes().await?;
-        fs::write(p, data.to_vec()).await?;
+        fs::write(path, data.to_vec()).await?;
         Ok(())
     }
 

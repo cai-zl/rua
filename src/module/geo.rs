@@ -92,6 +92,7 @@ impl StatelessModule for GeoModule {
         module.set("distance", lua.create_function(Self::distance)?)?;
         module.set("bearing", lua.create_function(Self::bearing)?)?;
         module.set("destination", lua.create_function(Self::destination)?)?;
+        lua.register_module("geo", module)?;
         Ok(())
     }
 }
