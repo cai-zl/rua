@@ -1,4 +1,4 @@
-use std::{fs::File, io::Read};
+use std::{fs::File, io::Read, path::Path};
 
 use flate2::read::GzDecoder;
 use mlua::prelude::*;
@@ -36,13 +36,47 @@ impl FileModule {
     async fn write_string(_lua: Lua, (path, contents): (String, String)) -> LuaResult<()> {
         Ok(fs::write(path, contents).await?)
     }
+
+    fn is_file(_lua: &Lua, path: String) -> LuaResult<bool> {
+        let path = Path::new(&path);
+        Ok(path.is_file())
+    }
+
+    fn is_dir(_lua: &Lua, path: String) -> LuaResult<bool> {
+        let path = Path::new(&path);
+        Ok(path.is_dir())
+    }
+
+    fn exists(_lua: &Lua, path: String) -> LuaResult<bool> {
+        let path = Path::new(&path);
+        Ok(path.exists())
+    }
+
+    async fn create_dir(_lua: Lua, path: String) -> LuaResult<()> {
+        let path = Path::new(&path);
+        if !path.exists() {
+            fs::create_dir(path).await?;
+        }
+        Ok(())
+    }
+
+    async fn create_dir_all(_lua: Lua, path: String) -> LuaResult<()> {
+        let path = Path::new(&path);
+        if !path.exists() {
+            fs::create_dir_all(path).await?;
+        }
+        Ok(())
+    }
 }
 
 impl StatelessModule for FileModule {
     fn registry(lua: &Lua) -> anyhow::Result<()> {
         lua.register_userdata_type::<TarUserData>(|_| {})?;
         let module = lua.create_table()?;
-        module.set("write_string", lua.create_async_function(Self::write_string)?)?;
+        module.set(
+            "write_string",
+            lua.create_async_function(Self::write_string)?,
+        )?;
         module.set("read_string", lua.create_async_function(Self::read_string)?)?;
         module.set("read_gz", lua.create_async_function(Self::read_gz)?)?;
         module.set("read_zip", lua.create_function(Self::read_zip)?)?;
@@ -51,6 +85,14 @@ impl StatelessModule for FileModule {
         module.set(
             "remove_dir_all",
             lua.create_async_function(Self::remove_dir_all)?,
+        )?;
+        module.set("is_file", lua.create_function(Self::is_file)?)?;
+        module.set("is_dir", lua.create_function(Self::is_dir)?)?;
+        module.set("exists", lua.create_function(Self::exists)?)?;
+        module.set("create_dir", lua.create_async_function(Self::create_dir)?)?;
+        module.set(
+            "create_dir_all",
+            lua.create_async_function(Self::create_dir_all)?,
         )?;
         lua.register_module("file", module)?;
         Ok(())
