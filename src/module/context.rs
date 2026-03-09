@@ -16,7 +16,7 @@ impl ContextModule {
                 loop {
                     interval.tick().await;
                     if let Err(e) = func.call_async::<()>(()).await {
-                        log::error!("scheduled运行错误: {}", e);
+                        log::error!("scheduled run error: {}", e);
                         break;
                     }
                 }

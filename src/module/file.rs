@@ -134,7 +134,7 @@ impl TarUserData {
                 }
             }
         }
-        Err(anyhow::anyhow!("未找到文件".to_string()))
+        Err(anyhow::anyhow!("File not found".to_string()))
     }
 
     pub fn read_to_string(&self, name: String) -> anyhow::Result<String> {
@@ -151,7 +151,7 @@ impl TarUserData {
                 }
             }
         }
-        Err(anyhow::anyhow!("未找到文件".to_string()))
+        Err(anyhow::anyhow!("File not found".to_string()))
     }
 
     pub fn files(&self) -> anyhow::Result<Vec<String>> {
