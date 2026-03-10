@@ -40,7 +40,7 @@ impl MqttModule {
         let port = self.mqtt.read().await.port;
         if id.is_none() || host.is_none() || port.is_none() {
             return Err(LuaError::RuntimeError(
-                "id 或 host 或 port不能为空".to_string(),
+                "id or host or port cannot be empty".to_string(),
             ));
         }
         let mut options = rumqttc::MqttOptions::new(
@@ -80,7 +80,7 @@ impl MqttModule {
                         let payload = String::from_utf8_lossy(&v.payload);
                         let msg = MqttMessage::new(v.topic, payload.to_string());
                         if let Err(e) = receiver_ref.cast(msg) {
-                            log::error!("mqtt消息消费错误: {}.", e);
+                            log::error!("mqtt message handle error: {}.", e);
                         }
                     }
                 }
