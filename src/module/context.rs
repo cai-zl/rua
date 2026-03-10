@@ -16,7 +16,7 @@ impl ContextModule {
                 loop {
                     interval.tick().await;
                     if let Err(e) = func.call_async::<()>(()).await {
-                        log::error!("scheduled运行错误: {}", e);
+                        log::error!("scheduled run error: {}", e);
                         break;
                     }
                 }
@@ -57,6 +57,11 @@ impl ContextModule {
             _ => None,
         })
     }
+
+    async fn ctrl_c(_lua: Lua, _: ()) -> LuaResult<()> {
+        tokio::signal::ctrl_c().await?;
+        Ok(())
+    }
 }
 
 impl StatelessModule for ContextModule {
@@ -65,6 +70,7 @@ impl StatelessModule for ContextModule {
         module.set("scheduled", lua.create_function(Self::scheduled)?)?;
         module.set("execute", lua.create_async_function(Self::execute)?)?;
         module.set("load_func", lua.create_function(Self::load_func)?)?;
+        module.set("ctrl_c", lua.create_async_function(Self::ctrl_c)?)?;
         lua.register_module("context", module)?;
         Ok(())
     }

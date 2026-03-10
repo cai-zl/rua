@@ -192,7 +192,7 @@ impl Actor for MqttReceiver {
             .call_async::<()>((message.topic, message.payload))
             .await
         {
-            log::error!("mqtt回调函数处理错误: {}.", e);
+            log::error!("mqtt callback error: {}.", e);
         }
         Ok(())
     }
@@ -243,7 +243,7 @@ impl Actor for MqttSender {
             )
             .await
         {
-            log::error!("mqtt消息发送错误: {}.", e);
+            log::error!("mqtt message send error: {}.", e);
         }
         Ok(())
     }

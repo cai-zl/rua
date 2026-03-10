@@ -19,6 +19,5 @@ async fn main() -> anyhow::Result<()> {
         }
     }
     ctx.start(script).await?;
-    tokio::signal::ctrl_c().await?;
     Ok(())
 }

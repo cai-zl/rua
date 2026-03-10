@@ -63,7 +63,7 @@ impl LuaUserData for TaskModule {
             match this.r#type {
                 TaskType::Once => {
                     if let Err(e) = this.handler.call_async::<()>(()).await {
-                        log::error!("once task运行错误: {}", e);
+                        log::error!("once task run error: {}", e);
                     }
                 }
                 TaskType::Loop => {
@@ -80,7 +80,7 @@ impl LuaUserData for TaskModule {
                         loop {
                             interval.tick().await;
                             if let Err(e) = handler.call_async::<()>(()).await {
-                                log::error!("loop task运行错误: {}", e);
+                                log::error!("loop task run error: {}", e);
                                 break;
                             }
                         }
@@ -98,7 +98,7 @@ impl LuaUserData for TaskModule {
                     tokio::spawn(async move {
                         tokio::time::sleep(d).await;
                         if let Err(e) = handler.call_async::<()>(()).await {
-                            log::error!("delay task运行错误: {}", e);
+                            log::error!("delay task run error: {}", e);
                         }
                     });
                 }
@@ -126,7 +126,7 @@ impl LuaUserData for TaskModule {
                         loop {
                             interval.tick().await;
                             if let Err(e) = handler.call_async::<()>(()).await {
-                                log::error!("count_run运行错误: {}", e);
+                                log::error!("count_run run error: {}", e);
                                 break;
                             }
                             count = count - 1;
