@@ -8,8 +8,8 @@ use crate::module::StatelessModule;
 pub struct UtilModule;
 
 impl UtilModule {
-    fn sleep(_: &Lua, timeout: u64) -> LuaResult<()> {
-        std::thread::sleep(Duration::from_millis(timeout));
+    async fn sleep(_: Lua, timeout: u64) -> LuaResult<()> {
+        tokio::time::sleep(Duration::from_millis(timeout)).await;
         Ok(())
     }
 
@@ -27,7 +27,7 @@ impl UtilModule {
 impl StatelessModule for UtilModule {
     fn registry(lua: &mlua::Lua) -> anyhow::Result<()> {
         let module = lua.create_table()?;
-        module.set("sleep", lua.create_function(Self::sleep)?)?;
+        module.set("sleep", lua.create_async_function(Self::sleep)?)?;
         module.set("uuid", lua.create_function(Self::uuid)?)?;
         module.set("timestamp", lua.create_function(Self::timestamp)?)?;
         lua.register_module("util", module)?;

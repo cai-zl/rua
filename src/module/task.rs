@@ -59,10 +59,10 @@ impl TaskModule {
 
 impl LuaUserData for TaskModule {
     fn add_methods<M: mlua::UserDataMethods<Self>>(methods: &mut M) {
-        methods.add_method("run", |_lua, this, _: ()| {
+        methods.add_async_method("run", async |_lua, this, _: ()| {
             match this.r#type {
                 TaskType::Once => {
-                    if let Err(e) = this.handler.call::<()>(()) {
+                    if let Err(e) = this.handler.call_async::<()>(()).await {
                         log::error!("once task运行错误: {}", e);
                     }
                 }
@@ -79,7 +79,7 @@ impl LuaUserData for TaskModule {
                         let mut interval = tokio::time::interval(d);
                         loop {
                             interval.tick().await;
-                            if let Err(e) = handler.call::<()>(()) {
+                            if let Err(e) = handler.call_async::<()>(()).await {
                                 log::error!("loop task运行错误: {}", e);
                                 break;
                             }
@@ -97,7 +97,7 @@ impl LuaUserData for TaskModule {
                     let handler = this.handler.clone();
                     tokio::spawn(async move {
                         tokio::time::sleep(d).await;
-                        if let Err(e) = handler.call::<()>(()) {
+                        if let Err(e) = handler.call_async::<()>(()).await {
                             log::error!("delay task运行错误: {}", e);
                         }
                     });
@@ -106,7 +106,7 @@ impl LuaUserData for TaskModule {
             Ok(())
         });
 
-        methods.add_method("count_run", |_lua, this, count: u16| {
+        methods.add_async_method("count_run", async |_lua, this, count: u16| {
             match this.r#type {
                 TaskType::Delay => {
                     if count == 0 {
@@ -125,7 +125,7 @@ impl LuaUserData for TaskModule {
                         let mut interval = tokio::time::interval(d);
                         loop {
                             interval.tick().await;
-                            if let Err(e) = handler.call::<()>(()) {
+                            if let Err(e) = handler.call_async::<()>(()).await {
                                 log::error!("count_run运行错误: {}", e);
                                 break;
                             }
