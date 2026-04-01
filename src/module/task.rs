@@ -59,10 +59,10 @@ impl TaskModule {
 
 impl LuaUserData for TaskModule {
     fn add_methods<M: mlua::UserDataMethods<Self>>(methods: &mut M) {
-        methods.add_async_method("run", async |_lua, this, _: ()| {
+        methods.add_async_method("run", async |_lua, this, args: Option<LuaTable>| {
             match this.r#type {
                 TaskType::Once => {
-                    if let Err(e) = this.handler.call_async::<()>(()).await {
+                    if let Err(e) = this.handler.call_async::<()>(args.clone()).await {
                         log::error!("once task run error: {}", e);
                     }
                 }
@@ -79,7 +79,7 @@ impl LuaUserData for TaskModule {
                         let mut interval = tokio::time::interval(d);
                         loop {
                             interval.tick().await;
-                            if let Err(e) = handler.call_async::<()>(()).await {
+                            if let Err(e) = handler.call_async::<()>(args.clone()).await {
                                 log::error!("loop task run error: {}", e);
                                 break;
                             }
@@ -97,7 +97,7 @@ impl LuaUserData for TaskModule {
                     let handler = this.handler.clone();
                     tokio::spawn(async move {
                         tokio::time::sleep(d).await;
-                        if let Err(e) = handler.call_async::<()>(()).await {
+                        if let Err(e) = handler.call_async::<()>(args.clone()).await {
                             log::error!("delay task run error: {}", e);
                         }
                     });
@@ -106,44 +106,47 @@ impl LuaUserData for TaskModule {
             Ok(())
         });
 
-        methods.add_async_method("count_run", async |_lua, this, count: u16| {
-            match this.r#type {
-                TaskType::Delay => {
-                    if count == 0 {
-                        return Ok(());
+        methods.add_async_method(
+            "repeat",
+            async |_lua, this, (count, args): (u16, Option<LuaTable>)| {
+                match this.r#type {
+                    TaskType::Delay => {
+                        if count == 0 {
+                            return Ok(());
+                        }
+                        let mut count = count;
+                        let interval = this.interval.unwrap_or(0);
+                        if interval == 0 {
+                            return Err(mlua::Error::RuntimeError(
+                                "delay task interval cannot be empty".to_string(),
+                            ));
+                        }
+                        let d = Duration::from_millis(interval);
+                        let handler = this.handler.clone();
+                        tokio::spawn(async move {
+                            let mut interval = tokio::time::interval(d);
+                            loop {
+                                interval.tick().await;
+                                if let Err(e) = handler.call_async::<()>(args.clone()).await {
+                                    log::error!("repeat run error: {}", e);
+                                    break;
+                                }
+                                count = count - 1;
+                                if count == 0 {
+                                    break;
+                                }
+                            }
+                        });
                     }
-                    let mut count = count;
-                    let interval = this.interval.unwrap_or(0);
-                    if interval == 0 {
+                    _ => {
                         return Err(mlua::Error::RuntimeError(
-                            "delay task interval cannot be empty".to_string(),
+                            "repeat only delay task are supported".to_string(),
                         ));
                     }
-                    let d = Duration::from_millis(interval);
-                    let handler = this.handler.clone();
-                    tokio::spawn(async move {
-                        let mut interval = tokio::time::interval(d);
-                        loop {
-                            interval.tick().await;
-                            if let Err(e) = handler.call_async::<()>(()).await {
-                                log::error!("count_run run error: {}", e);
-                                break;
-                            }
-                            count = count - 1;
-                            if count == 0 {
-                                break;
-                            }
-                        }
-                    });
                 }
-                _ => {
-                    return Err(mlua::Error::RuntimeError(
-                        "count_run only delay task are supported".to_string(),
-                    ));
-                }
-            }
-            Ok(())
-        });
+                Ok(())
+            },
+        );
     }
 }
 
@@ -235,7 +238,7 @@ mod task_test {
             print('delay task')
         end
         local delay_task = task.new('delay', handler, 1000)
-        delay_task:count_run(5)
+        delay_task:repeat(5)
         "#,
         )
         .exec()
