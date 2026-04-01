@@ -62,7 +62,7 @@ impl LuaUserData for TaskModule {
         methods.add_async_method("run", async |_lua, this, args: Option<LuaTable>| {
             match this.r#type {
                 TaskType::Once => {
-                    if let Err(e) = this.handler.call_async::<()>(args.clone()).await {
+                    if let Err(e) = this.handler.call_async::<bool>(args.clone()).await {
                         log::error!("once task run error: {}", e);
                     }
                 }
@@ -79,9 +79,13 @@ impl LuaUserData for TaskModule {
                         let mut interval = tokio::time::interval(d);
                         loop {
                             interval.tick().await;
-                            if let Err(e) = handler.call_async::<()>(args.clone()).await {
-                                log::error!("loop task run error: {}", e);
-                                break;
+                            match handler.call_async::<bool>(args.clone()).await {
+                                Ok(r) => {
+                                    if !r {
+                                        break;
+                                    }
+                                }
+                                Err(e) => log::error!("loop task run error: {}", e),
                             }
                         }
                     });
@@ -97,7 +101,7 @@ impl LuaUserData for TaskModule {
                     let handler = this.handler.clone();
                     tokio::spawn(async move {
                         tokio::time::sleep(d).await;
-                        if let Err(e) = handler.call_async::<()>(args.clone()).await {
+                        if let Err(e) = handler.call_async::<bool>(args.clone()).await {
                             log::error!("delay task run error: {}", e);
                         }
                     });
@@ -107,7 +111,7 @@ impl LuaUserData for TaskModule {
         });
 
         methods.add_async_method(
-            "repeat",
+            "repeat_run",
             async |_lua, this, (count, args): (u16, Option<LuaTable>)| {
                 match this.r#type {
                     TaskType::Delay => {
@@ -127,9 +131,13 @@ impl LuaUserData for TaskModule {
                             let mut interval = tokio::time::interval(d);
                             loop {
                                 interval.tick().await;
-                                if let Err(e) = handler.call_async::<()>(args.clone()).await {
-                                    log::error!("repeat run error: {}", e);
-                                    break;
+                                match handler.call_async::<bool>(args.clone()).await {
+                                    Ok(r) => {
+                                        if !r {
+                                            break;
+                                        }
+                                    }
+                                    Err(e) => log::error!("repeat run error: {}", e),
                                 }
                                 count = count - 1;
                                 if count == 0 {
