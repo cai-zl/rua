@@ -63,7 +63,7 @@ impl LuaUserData for TaskModule {
             match this.r#type {
                 TaskType::Once => {
                     if let Err(e) = this.handler.call_async::<bool>(args.clone()).await {
-                        log::error!("once task run error: {}", e);
+                        println!("once task run error: {}", e);
                     }
                 }
                 TaskType::Loop => {
@@ -85,7 +85,7 @@ impl LuaUserData for TaskModule {
                                         break;
                                     }
                                 }
-                                Err(e) => log::error!("loop task run error: {}", e),
+                                Err(e) => println!("loop task run error: {}", e),
                             }
                         }
                     });
@@ -102,7 +102,7 @@ impl LuaUserData for TaskModule {
                     tokio::spawn(async move {
                         tokio::time::sleep(d).await;
                         if let Err(e) = handler.call_async::<bool>(args.clone()).await {
-                            log::error!("delay task run error: {}", e);
+                            println!("delay task run error: {}", e);
                         }
                     });
                 }
@@ -137,7 +137,7 @@ impl LuaUserData for TaskModule {
                                             break;
                                         }
                                     }
-                                    Err(e) => log::error!("repeat run error: {}", e),
+                                    Err(e) => println!("repeat run error: {}", e),
                                 }
                                 count = count - 1;
                                 if count == 0 {

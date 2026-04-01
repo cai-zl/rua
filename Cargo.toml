@@ -9,8 +9,6 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1" }
 tokio = { version = "1", features = ["full"] }
 rumqttc = { version = "0.24" }
-log = { version = "0.4" }
-env_logger = { version = "0.11" }
 uuid = { version = "1.18", features = ["v4"] }
 mlua = { version = "0.11", features = [
     "lua54",
@@ -21,13 +19,19 @@ mlua = { version = "0.11", features = [
     "anyhow",
 ] }
 ractor = { version = "0.15", features = ["default"] }
-time = { version = "0.3" }
+time = { version = "0.3", features = ["formatting", "local-offset"] }
 geo = { version = "0.30" }
 quick-xml = { version = "0.39", features = ["serialize"] }
 flate2 = { version = "1", features = ["zlib-rs"] }
 tar = { version = "0.4" }
 zip = { version = "7.2" }
-reqwest = { version = "0.13", features = ["form", "json", "multipart", "stream"] }
+reqwest = { version = "0.13", features = [
+    "form",
+    "json",
+    "multipart",
+    "stream",
+] }
+colored = { version = "3" }
 
 [profile.release]
 strip = true

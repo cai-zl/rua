@@ -1,27 +1,37 @@
+use colored::Colorize;
 use mlua::prelude::*;
+use time::{OffsetDateTime, UtcOffset, format_description::well_known::Rfc3339};
 
 use crate::module::StatelessModule;
 
 pub struct LogModule;
 
 impl LogModule {
+    fn now() -> String {
+        let local_offset = UtcOffset::current_local_offset().unwrap_or(UtcOffset::UTC);
+        let now = OffsetDateTime::now_utc().to_offset(local_offset);
+        return now.format(&Rfc3339).unwrap();
+    }
+}
+
+impl LogModule {
     fn info(_lua: &Lua, msg: String) -> LuaResult<()> {
-        log::info!("{}", msg);
+        println!("[{} {}] {}", Self::now(), "INFO".green(), msg);
         Ok(())
     }
 
     fn debug(_lua: &Lua, msg: String) -> LuaResult<()> {
-        log::debug!("{}", msg);
+        println!("[{} {}] {}", Self::now(), "DEBUG".blue(), msg);
         Ok(())
     }
 
     fn warn(_lua: &Lua, msg: String) -> LuaResult<()> {
-        log::warn!("{}", msg);
+        println!("[{} {}] {}", Self::now(), "WARN".yellow(), msg);
         Ok(())
     }
 
     fn error(_lua: &Lua, msg: String) -> LuaResult<()> {
-        log::error!("{}", msg);
+        println!("[{} {}] {}", Self::now(), "ERROR".red(), msg);
         Ok(())
     }
 }
@@ -46,7 +56,6 @@ mod log_test {
 
     #[test]
     fn test() {
-        env_logger::init();
         let lua = Lua::new();
         LogModule::registry(&lua).unwrap();
         lua.load(

@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use mlua::prelude::*;
 
-use crate::{module::StatelessModule, util};
+use crate::{module::StatelessModule, core::util};
 
 pub struct ContextModule;
 
@@ -16,7 +16,7 @@ impl ContextModule {
                 loop {
                     interval.tick().await;
                     if let Err(e) = func.call_async::<()>(()).await {
-                        log::error!("scheduled run error: {}", e);
+                        println!("scheduled run error: {}", e);
                         break;
                     }
                 }

@@ -30,7 +30,7 @@ impl CommandModule {
     ) -> LuaResult<()> {
         tokio::spawn(async move {
             if let Err(e) = Self::exec((cmd, out, args)).await {
-                log::error!("command spawn error: {}", e)
+                println!("command spawn error: {}", e)
             }
         });
         Ok(())
@@ -41,7 +41,7 @@ impl CommandModule {
         (cmd, out, args): (String, bool, LuaVariadic<String>),
     ) -> LuaResult<()> {
         if let Err(e) = Self::exec((cmd, out, args)).await {
-            log::error!("command exec error: {}", e)
+            println!("command exec error: {}", e)
         }
         Ok(())
     }

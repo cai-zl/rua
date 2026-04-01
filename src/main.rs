@@ -1,14 +1,12 @@
 use std::{env, path::Path};
 
-use crate::context::Context;
+use crate::core::context::Context;
 
-mod context;
+pub mod core;
 pub mod module;
-pub mod util;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    env_logger::init();
     let ctx = Context::new();
     let args = env::args();
     let mut script = None;

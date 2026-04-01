@@ -80,7 +80,7 @@ impl MqttModule {
                         let payload = String::from_utf8_lossy(&v.payload);
                         let msg = MqttMessage::new(v.topic, payload.to_string());
                         if let Err(e) = receiver_ref.cast(msg) {
-                            log::error!("mqtt message handle error: {}.", e);
+                            println!("mqtt message handle error: {}.", e);
                         }
                     }
                 }
@@ -192,7 +192,7 @@ impl Actor for MqttReceiver {
             .call_async::<()>((message.topic, message.payload))
             .await
         {
-            log::error!("mqtt callback error: {}.", e);
+            println!("mqtt callback error: {}.", e);
         }
         Ok(())
     }
@@ -243,7 +243,7 @@ impl Actor for MqttSender {
             )
             .await
         {
-            log::error!("mqtt message send error: {}.", e);
+            println!("mqtt message send error: {}.", e);
         }
         Ok(())
     }
