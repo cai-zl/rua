@@ -12,6 +12,7 @@ mod geo;
 mod http;
 mod log;
 mod mqtt;
+mod mysql;
 mod prelude;
 mod serde;
 mod str;
@@ -37,6 +38,10 @@ pub trait StatelessModule {
 pub fn register_module(lua: &'static Lua) -> anyhow::Result<()> {
     let cache_module: &'static CacheModule = Box::leak(Box::new(CacheModule::new(&lua)));
     let mqtt_module: &'static MqttModule = Box::leak(Box::new(MqttModule::new()));
+    let mysql_module: &'static MySqlModule = Box::leak(Box::new(MySqlModule::new(&lua)));
+    if let Err(e) = mysql_module.registry(&lua) {
+        return Err(anyhow!("mysql module load error: {}", e));
+    }
     if let Err(e) = mqtt_module.registry(&lua) {
         return Err(anyhow!("mqtt module load error: {}", e));
     }
