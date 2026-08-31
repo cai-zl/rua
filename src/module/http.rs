@@ -61,6 +61,37 @@ impl HttpModule {
         }
         HttpResponse::from_response(client().post(&url).form(&data).send().await?).await
     }
+
+    /// Generic request: `{ url = "...", method = "GET", headers = {..}, body = "str" | table }`.
+    async fn request(opts: LuaTable) -> anyhow::Result<HttpResponse> {
+        let url: String = opts.get("url")?;
+        let method: Option<String> = opts.get("method")?;
+        let headers: Option<LuaTable> = opts.get("headers")?;
+        let body: Option<LuaValue> = opts.get("body")?;
+        let method = method.unwrap_or_else(|| "GET".to_string());
+        let method = reqwest::Method::from_bytes(method.to_uppercase().as_bytes())?;
+        let mut req = client().request(method, &url);
+        if let Some(headers) = headers {
+            for pair in headers.pairs::<String, String>() {
+                let (k, v) = pair?;
+                req = req.header(k, v);
+            }
+        }
+        if let Some(body) = body {
+            match body {
+                LuaValue::String(s) => {
+                    req = req.body(s.to_str()?.to_string());
+                }
+                LuaValue::Table(t) => {
+                    req = req.json(&t);
+                }
+                v => {
+                    return Err(anyhow::anyhow!("unsupported body type: {}", v.type_name()));
+                }
+            }
+        }
+        HttpResponse::from_response(req.send().await?).await
+    }
 }
 
 impl HttpModule {
@@ -79,6 +110,10 @@ impl HttpModule {
     async fn lua_post_form(_lua: Lua, (url, form): (String, LuaTable)) -> LuaResult<HttpResponse> {
         Ok(Self::post_form(url, form).await?)
     }
+
+    async fn lua_request(_lua: Lua, opts: LuaTable) -> LuaResult<HttpResponse> {
+        Ok(Self::request(opts).await?)
+    }
 }
 
 impl LuaModule for HttpModule {
@@ -91,6 +126,7 @@ impl LuaModule for HttpModule {
         module.set("get", lua.create_async_function(Self::lua_get)?)?;
         module.set("post_json", lua.create_async_function(Self::lua_post_json)?)?;
         module.set("post_form", lua.create_async_function(Self::lua_post_form)?)?;
+        module.set("request", lua.create_async_function(Self::lua_request)?)?;
         module.set(
             "form_data",
             lua.create_function(|_lua, _: ()| Ok(HttpFormDataUserData::new()))?,

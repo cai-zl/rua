@@ -4,16 +4,16 @@ use mlua::prelude::*;
 
 use crate::{core::util, module::LuaModule};
 
-pub struct ContextModule;
+pub struct RuntimeModule;
 
-impl ContextModule {
-    fn scheduled(lua: &Lua, (chunk, interval): (LuaValue, u64)) -> LuaResult<LuaFunction> {
+impl RuntimeModule {
+    fn schedule(lua: &Lua, (chunk, interval): (LuaValue, u64)) -> LuaResult<LuaFunction> {
         let func = Self::parse_value(lua, chunk)?.ok_or_else(|| {
             LuaError::RuntimeError("chunk must be a function or a script path".to_string())
         })?;
         if interval == 0 {
             return Err(LuaError::RuntimeError(
-                "scheduled interval cannot be empty".to_string(),
+                "schedule interval cannot be empty".to_string(),
             ));
         }
         let d = Duration::from_millis(interval);
@@ -22,7 +22,7 @@ impl ContextModule {
             loop {
                 ticker.tick().await;
                 if let Err(e) = func.call_async::<()>(()).await {
-                    println!("scheduled run error: {}", e);
+                    println!("schedule run error: {}", e);
                 }
             }
         })
@@ -72,16 +72,16 @@ impl ContextModule {
     }
 }
 
-impl LuaModule for ContextModule {
-    const NAME: &'static str = "context";
+impl LuaModule for RuntimeModule {
+    const NAME: &'static str = "runtime";
 
     fn registry(lua: &'static Lua) -> anyhow::Result<()> {
         let module = lua.create_table()?;
-        module.set("scheduled", lua.create_function(Self::scheduled)?)?;
+        module.set("schedule", lua.create_function(Self::schedule)?)?;
         module.set("execute", lua.create_async_function(Self::execute)?)?;
         module.set("load_func", lua.create_function(Self::load_func)?)?;
         module.set("ctrl_c", lua.create_async_function(Self::ctrl_c)?)?;
-        lua.register_module("context", module)?;
+        lua.register_module("runtime", module)?;
         Ok(())
     }
 }

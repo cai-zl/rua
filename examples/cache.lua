@@ -18,3 +18,15 @@ cache.set("obj", obj)
 -- tom
 print(cache.get("obj")["name"])
 
+
+-- 判断key是否存在
+if cache.has("foo") then
+    -- 缓存key数量
+    print("cache len: " .. cache.len())
+    -- 所有key
+    for i, k in ipairs(cache.keys()) do
+        print(k)
+    end
+end
+-- 清空缓存
+cache.clear()

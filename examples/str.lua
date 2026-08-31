@@ -5,12 +5,15 @@ print(s)
 local s1 = str.trim(s)
 print(s1)
 
-local s2 = "18"
-local n = str.parse(s2)
-print(type(n))
-
 local s3 = "1,2,3,4,5"
 local arr = str.split(s3, ",")
 for i, v in ipairs(arr) do
     print(v)
 end
+
+-- 前后缀判断
+print(str.starts_with("hello.lua", "hello"))
+print(str.ends_with("hello.lua", ".lua"))
+-- 只去左边/右边空白
+print(str.trim_start(s) .. "|")
+print("|" .. str.trim_end(s))

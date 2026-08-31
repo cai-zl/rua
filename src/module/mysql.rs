@@ -134,6 +134,15 @@ impl MySqlModule {
         Ok(())
     }
 
+    /// Closes the connection pool.
+    async fn close(&self) -> anyhow::Result<()> {
+        let Some(pool) = self.pool.write().await.inner.take() else {
+            return Err(anyhow::anyhow!("database not connected."));
+        };
+        pool.close().await;
+        Ok(())
+    }
+
     async fn query(
         &self,
         sql: String,
@@ -218,6 +227,13 @@ impl MySqlModule {
             "connect",
             lua.create_async_function(async |_lua, url: String| {
                 self.connect(url).await?;
+                Ok(())
+            })?,
+        )?;
+        module.set(
+            "close",
+            lua.create_async_function(async |_lua, _: ()| {
+                self.close().await?;
                 Ok(())
             })?,
         )?;

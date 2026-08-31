@@ -5,7 +5,7 @@ use crate::module::LuaModule;
 pub struct ExtensionModule;
 
 impl ExtensionModule {
-    pub fn create_ext_module(lua: &Lua, (name, module): (String, LuaTable)) -> LuaResult<()> {
+    pub fn register(lua: &Lua, (name, module): (String, LuaTable)) -> LuaResult<()> {
         lua.register_module(&name, module)?;
         Ok(())
     }
@@ -16,10 +16,7 @@ impl LuaModule for ExtensionModule {
 
     fn registry(lua: &'static Lua) -> anyhow::Result<()> {
         let module = lua.create_table()?;
-        module.set(
-            "create_ext_module",
-            lua.create_function(Self::create_ext_module)?,
-        )?;
+        module.set("register", lua.create_function(Self::register)?)?;
         lua.register_module("ext", module)?;
         Ok(())
     }

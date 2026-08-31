@@ -74,9 +74,14 @@ impl MqttModule {
         let receiver = MqttReceiver::new(callback);
         let receiver_ref = receiver.start().await?;
 
-        let sender = MqttSender::new(client);
+        let sender = MqttSender::new(client.clone());
         let sender_ref = sender.start().await?;
-        self.mqtt.write().await.sender_ref = Some(sender_ref);
+        {
+            let mut mqtt = self.mqtt.write().await;
+            mqtt.client = Some(client);
+            mqtt.receiver_ref = Some(receiver_ref.clone());
+            mqtt.sender_ref = Some(sender_ref);
+        }
         tokio::spawn(async move {
             while let Ok(event) = event_loop.poll().await {
                 if let rumqttc::Event::Incoming(packet) = event
@@ -94,7 +99,7 @@ impl MqttModule {
         Ok(())
     }
 
-    pub async fn send(&self, topic: String, payload: String) -> anyhow::Result<()> {
+    pub async fn publish(&self, topic: String, payload: String) -> anyhow::Result<()> {
         let sender_ref = self
             .mqtt
             .read()
@@ -103,6 +108,29 @@ impl MqttModule {
             .clone()
             .ok_or_else(|| anyhow::anyhow!("mqtt not connected"))?;
         sender_ref.cast(MqttMessage::new(topic, payload))?;
+        Ok(())
+    }
+
+    /// Disconnects from the broker and stops the send/receive actors.
+    pub async fn close(&self) -> anyhow::Result<()> {
+        let (client, sender_ref, receiver_ref) = {
+            let mut mqtt = self.mqtt.write().await;
+            (
+                mqtt.client.take(),
+                mqtt.sender_ref.take(),
+                mqtt.receiver_ref.take(),
+            )
+        };
+        let Some(client) = client else {
+            return Err(anyhow::anyhow!("mqtt not connected"));
+        };
+        let _ = client.disconnect().await;
+        if let Some(sender_ref) = sender_ref {
+            sender_ref.stop(Some("close".into()));
+        }
+        if let Some(receiver_ref) = receiver_ref {
+            receiver_ref.stop(Some("close".into()));
+        }
         Ok(())
     }
 }
@@ -136,9 +164,16 @@ impl MqttModule {
             )?,
         )?;
         module.set(
-            "send",
+            "publish",
             lua.create_async_function(async |_lua, (topic, payload): (String, String)| {
-                self.send(topic, payload).await?;
+                self.publish(topic, payload).await?;
+                Ok(())
+            })?,
+        )?;
+        module.set(
+            "close",
+            lua.create_async_function(async |_lua, _: ()| {
+                self.close().await?;
                 Ok(())
             })?,
         )?;
@@ -271,7 +306,9 @@ pub struct Mqtt {
     pub port: Option<u16>,
     pub username: Option<String>,
     pub password: Option<String>,
+    pub client: Option<AsyncClient>,
     pub sender_ref: Option<ActorRef<MqttMessage>>,
+    pub receiver_ref: Option<ActorRef<MqttMessage>>,
 }
 
 impl Mqtt {
@@ -282,7 +319,9 @@ impl Mqtt {
             port: None,
             username: None,
             password: None,
+            client: None,
             sender_ref: None,
+            receiver_ref: None,
         }
     }
 }

@@ -6,12 +6,12 @@ use crate::module::LuaModule;
 pub struct SerdeModule;
 
 impl SerdeModule {
-    fn obj_to_json(_lua: &Lua, table: LuaTable) -> LuaResult<String> {
+    fn to_json(_lua: &Lua, table: LuaTable) -> LuaResult<String> {
         serde_json::to_string(&table)
             .map_err(|e| LuaError::SerializeError(format!("table conversion to json error: {e}")))
     }
 
-    fn json_to_obj(lua: &Lua, json: String) -> LuaResult<LuaValue> {
+    fn from_json(lua: &Lua, json: String) -> LuaResult<LuaValue> {
         match serde_json::from_str::<Value>(&json) {
             Ok(j) => Ok(lua.to_value(&j)?),
             Err(e) => Err(LuaError::SerializeError(format!(
@@ -20,8 +20,83 @@ impl SerdeModule {
         }
     }
 
-    fn xml_to_obj(lua: &Lua, xml: String) -> LuaResult<LuaTable> {
+    fn from_xml(lua: &Lua, xml: String) -> LuaResult<LuaTable> {
         XmlElement::xml_to_table(lua, &xml)
+    }
+
+    /// Serializes a value to XML; `@key` becomes an attribute, `#text` becomes
+    /// element text, and array tables become repeated elements.
+    fn to_xml(_lua: &Lua, (name, value): (String, LuaValue)) -> LuaResult<String> {
+        Self::value_to_xml(&name, &value)
+    }
+
+    fn escape_xml(s: &str) -> String {
+        s.replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+            .replace('"', "&quot;")
+            .replace('\'', "&apos;")
+    }
+
+    fn value_to_xml(name: &str, value: &LuaValue) -> LuaResult<String> {
+        match value {
+            LuaValue::Table(t) => {
+                let mut attrs = String::new();
+                let mut text = String::new();
+                let mut children = String::new();
+                // array tables are rendered as repeated elements
+                let len = t.raw_len();
+                if len > 0 {
+                    for i in 1..=len {
+                        let item: LuaValue = t.get(i)?;
+                        children.push_str(&Self::value_to_xml(name, &item)?);
+                    }
+                    return Ok(children);
+                }
+                for pair in t.pairs::<String, LuaValue>() {
+                    let (k, v) = pair?;
+                    if let Some(attr) = k.strip_prefix('@') {
+                        let v = match &v {
+                            LuaValue::String(s) => s.to_str()?.to_string(),
+                            LuaValue::Integer(i) => i.to_string(),
+                            LuaValue::Number(n) => n.to_string(),
+                            LuaValue::Boolean(b) => b.to_string(),
+                            _ => {
+                                return Err(LuaError::SerializeError(format!(
+                                    "unsupported attribute value for `{k}`"
+                                )));
+                            }
+                        };
+                        attrs.push_str(&format!(" {attr}=\"{}\"", Self::escape_xml(&v)));
+                    } else if k == "#text" {
+                        let v = match &v {
+                            LuaValue::String(s) => s.to_str()?.to_string(),
+                            _ => {
+                                return Err(LuaError::SerializeError(
+                                    "#text must be a string".to_string(),
+                                ));
+                            }
+                        };
+                        text = Self::escape_xml(&v);
+                    } else {
+                        children.push_str(&Self::value_to_xml(&k, &v)?);
+                    }
+                }
+                Ok(format!("<{name}{attrs}>{text}{children}</{name}>"))
+            }
+            LuaValue::String(s) => Ok(format!(
+                "<{name}>{}</{name}>",
+                Self::escape_xml(s.to_str()?.as_ref())
+            )),
+            LuaValue::Integer(i) => Ok(format!("<{name}>{i}</{name}>")),
+            LuaValue::Number(n) => Ok(format!("<{name}>{n}</{name}>")),
+            LuaValue::Boolean(b) => Ok(format!("<{name}>{b}</{name}>")),
+            LuaValue::Nil => Ok(String::new()),
+            _ => Err(LuaError::SerializeError(format!(
+                "unsupported xml value type: {}",
+                value.type_name()
+            ))),
+        }
     }
 }
 
@@ -30,15 +105,10 @@ impl LuaModule for SerdeModule {
 
     fn registry(lua: &'static Lua) -> anyhow::Result<()> {
         let module = lua.create_table()?;
-        module.set(
-            "obj_to_json",
-            lua.create_function(SerdeModule::obj_to_json)?,
-        )?;
-        module.set(
-            "json_to_obj",
-            lua.create_function(SerdeModule::json_to_obj)?,
-        )?;
-        module.set("xml_to_obj", lua.create_function(SerdeModule::xml_to_obj)?)?;
+        module.set("to_json", lua.create_function(SerdeModule::to_json)?)?;
+        module.set("from_json", lua.create_function(SerdeModule::from_json)?)?;
+        module.set("from_xml", lua.create_function(SerdeModule::from_xml)?)?;
+        module.set("to_xml", lua.create_function(SerdeModule::to_xml)?)?;
         lua.register_module("serde", module)?;
         Ok(())
     }
@@ -169,14 +239,21 @@ mod test {
         lua.load(
             r#"
         local serde = require('serde')
-        local data = serde.xml_to_obj('<Document attr="1"><wpml:updateTime>123</wpml:updateTime><Items><i>1</i><i>2</i></Items></Document>')
+        local data = serde.from_xml('<Document attr="1"><wpml:updateTime>123</wpml:updateTime><Items><i>1</i><i>2</i></Items></Document>')
         assert(data['wpml:updateTime']['#text'] == '123')
         assert(data['@attr'] == '1')
         assert(#data['Items']['i'] == 2)
-        local json = serde.obj_to_json(data)
+        local json = serde.to_json(data)
         assert(type(json) == 'string')
-        local back = serde.json_to_obj(json)
+        local back = serde.from_json(json)
         assert(back['wpml:updateTime']['#text'] == '123')
+        local xml = serde.to_xml('person', {name = 'tom', age = 18, ['@id'] = '1', nested = {city = 'gz'}})
+        assert(xml:find('<person id="1">', 1, true) ~= nil, xml)
+        assert(xml:find('<name>tom</name>', 1, true) ~= nil, xml)
+        assert(xml:find('<age>18</age>', 1, true) ~= nil, xml)
+        assert(xml:find('<nested><city>gz</city></nested>', 1, true) ~= nil, xml)
+        local arr = serde.to_xml('i', {1, 2, 3})
+        assert(arr == '<i>1</i><i>2</i><i>3</i>', arr)
         "#,
         )
         .exec()?;

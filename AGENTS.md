@@ -20,7 +20,7 @@ Adding a Lua module requires **both** steps or it won't be visible to scripts:
 
 ## Verification
 
-- `cargo check` / `cargo test` — tests are inline `#[cfg(test)]` in module files (`file.rs`, `task.rs`, `serde.rs`, `vector.rs`, `log.rs`); none need external services.
+- `cargo check` / `cargo test` — tests are inline `#[cfg(test)]` in module files (`file.rs`, `task.rs`, `serde.rs`, `list.rs`, `log.rs`, `str.rs`, `cache.rs`); none need external services.
 - Single test: `cargo test module::file::tests::<name>`.
 - First build is slow: `mlua` vendored feature compiles Lua C sources from scratch.
 - Rust edition 2024; toolchain must be recent.

@@ -3,6 +3,7 @@ use std::{io::Cursor, io::Read, path::Path};
 use flate2::read::GzDecoder;
 use mlua::prelude::*;
 use tokio::fs;
+use tokio::io::AsyncWriteExt;
 
 use crate::module::LuaModule;
 
@@ -13,7 +14,7 @@ impl FileModule {
         Ok(fs::read_to_string(&path).await?)
     }
 
-    async fn read_gz(_lua: Lua, path: String) -> LuaResult<TarUserData> {
+    async fn read_tar_gz(_lua: Lua, path: String) -> LuaResult<TarUserData> {
         Ok(TarUserData::new(fs::read(&path).await?))
     }
 
@@ -35,6 +36,33 @@ impl FileModule {
 
     async fn write_string(_lua: Lua, (path, contents): (String, String)) -> LuaResult<()> {
         Ok(fs::write(path, contents).await?)
+    }
+
+    async fn append_string(_lua: Lua, (path, contents): (String, String)) -> LuaResult<()> {
+        let mut f = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+            .await?;
+        f.write_all(contents.as_bytes()).await?;
+        Ok(())
+    }
+
+    async fn read_dir(_lua: Lua, path: String) -> LuaResult<Vec<String>> {
+        let mut entries = fs::read_dir(&path).await?;
+        let mut names = vec![];
+        while let Some(e) = entries.next_entry().await? {
+            names.push(e.file_name().to_string_lossy().to_string());
+        }
+        Ok(names)
+    }
+
+    async fn copy(_lua: Lua, (from, to): (String, String)) -> LuaResult<u64> {
+        Ok(fs::copy(&from, &to).await?)
+    }
+
+    async fn rename(_lua: Lua, (from, to): (String, String)) -> LuaResult<()> {
+        Ok(fs::rename(&from, &to).await?)
     }
 
     fn is_file(_lua: &Lua, path: String) -> LuaResult<bool> {
@@ -79,8 +107,15 @@ impl LuaModule for FileModule {
             "write_string",
             lua.create_async_function(Self::write_string)?,
         )?;
+        module.set(
+            "append_string",
+            lua.create_async_function(Self::append_string)?,
+        )?;
+        module.set("read_dir", lua.create_async_function(Self::read_dir)?)?;
+        module.set("copy", lua.create_async_function(Self::copy)?)?;
+        module.set("rename", lua.create_async_function(Self::rename)?)?;
         module.set("read_string", lua.create_async_function(Self::read_string)?)?;
-        module.set("read_gz", lua.create_async_function(Self::read_gz)?)?;
+        module.set("read_tar_gz", lua.create_async_function(Self::read_tar_gz)?)?;
         module.set("read_zip", lua.create_async_function(Self::read_zip)?)?;
         module.set("remove_file", lua.create_async_function(Self::remove_file)?)?;
         module.set("remove_dir", lua.create_async_function(Self::remove_dir)?)?;
@@ -139,7 +174,7 @@ impl TarUserData {
         Err(anyhow::anyhow!("File not found"))
     }
 
-    pub fn read_to_string(&self, name: String) -> anyhow::Result<String> {
+    pub fn read_string(&self, name: String) -> anyhow::Result<String> {
         let gz = GzDecoder::new(&self.data[..]);
         let mut archive = tar::Archive::new(gz);
         for e in archive.entries()? {
@@ -169,6 +204,15 @@ impl TarUserData {
         }
         Ok(files)
     }
+
+    /// Extracts all entries into `dir` (rejects path traversal entries).
+    pub fn extract(&self, dir: String) -> anyhow::Result<()> {
+        std::fs::create_dir_all(&dir)?;
+        let gz = GzDecoder::new(&self.data[..]);
+        let mut archive = tar::Archive::new(gz);
+        archive.unpack(&dir)?;
+        Ok(())
+    }
 }
 
 impl LuaUserData for TarUserData {
@@ -177,10 +221,11 @@ impl LuaUserData for TarUserData {
         methods.add_method("save", |_, this, (name, path): (String, String)| {
             Ok(this.save(name, path)?)
         });
-        methods.add_method("read_to_string", |_, this, name: String| {
-            Ok(this.read_to_string(name)?)
+        methods.add_method("read_string", |_, this, name: String| {
+            Ok(this.read_string(name)?)
         });
         methods.add_method("files", |_, this, _: ()| Ok(this.files()?));
+        methods.add_method("extract", |_, this, dir: String| Ok(this.extract(dir)?));
     }
 }
 
@@ -206,7 +251,7 @@ impl ZipUserData {
         Ok(())
     }
 
-    pub fn read_to_string(&mut self, name: String) -> anyhow::Result<String> {
+    pub fn read_string(&mut self, name: String) -> anyhow::Result<String> {
         let mut f = self.archive.by_name(&name)?;
         let mut buf = String::new();
         f.read_to_string(&mut buf)?;
@@ -216,6 +261,29 @@ impl ZipUserData {
     pub fn files(&self) -> anyhow::Result<Vec<String>> {
         Ok(self.archive.file_names().map(|f| f.to_string()).collect())
     }
+
+    /// Extracts all entries into `dir` (skips entries with unsafe paths).
+    pub fn extract(&mut self, dir: String) -> anyhow::Result<()> {
+        std::fs::create_dir_all(&dir)?;
+        for i in 0..self.archive.len() {
+            let mut f = self.archive.by_index(i)?;
+            let Some(name) = f.enclosed_name() else {
+                continue;
+            };
+            let out = Path::new(&dir).join(name);
+            if f.is_dir() {
+                std::fs::create_dir_all(&out)?;
+                continue;
+            }
+            if let Some(parent) = out.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            let mut buf = Vec::new();
+            f.read_to_end(&mut buf)?;
+            std::fs::write(&out, buf)?;
+        }
+        Ok(())
+    }
 }
 
 impl LuaUserData for ZipUserData {
@@ -224,10 +292,11 @@ impl LuaUserData for ZipUserData {
         methods.add_method_mut("save", |_, this, (name, path): (String, String)| {
             Ok(this.save(name, path)?)
         });
-        methods.add_method_mut("read_to_string", |_, this, name: String| {
-            Ok(this.read_to_string(name)?)
+        methods.add_method_mut("read_string", |_, this, name: String| {
+            Ok(this.read_string(name)?)
         });
         methods.add_method("files", |_, this, _: ()| Ok(this.files()?));
+        methods.add_method_mut("extract", |_, this, dir: String| Ok(this.extract(dir)?));
     }
 }
 
@@ -293,7 +362,7 @@ mod test {
         assert(zip:size() == 2)
         local names = zip:files()
         assert(names[1] == 'wpmz/template.kml' or names[2] == 'wpmz/template.kml')
-        local data = zip:read_to_string('wpmz/template.kml')
+        local data = zip:read_string('wpmz/template.kml')
         assert(data == '<Document></Document>')
         "#,
             p = path.to_string_lossy()
@@ -308,7 +377,7 @@ mod test {
     async fn test_read_zip_save() -> anyhow::Result<()> {
         let lua: &'static Lua = Box::leak(Box::new(Lua::new()));
         FileModule::registry(lua)?;
-        let path = temp_path("test.zip");
+        let path = temp_path("save.zip");
         let out = temp_path("out.kml");
         make_zip(&path)?;
         lua.load(format!(
@@ -329,17 +398,17 @@ mod test {
     }
 
     #[tokio::test]
-    async fn test_read_gz() -> anyhow::Result<()> {
+    async fn test_read_tar_gz() -> anyhow::Result<()> {
         let lua: &'static Lua = Box::leak(Box::new(Lua::new()));
         FileModule::registry(lua)?;
-        let path = temp_path("test.tar.gz");
+        let path = temp_path("gz.tar.gz");
         make_gz(&path)?;
         lua.load(format!(
             r#"
         local file = require('file')
-        local gz = file.read_gz([[{p}]])
+        local gz = file.read_tar_gz([[{p}]])
         assert(gz:size() == 2)
-        local data = gz:read_to_string('hello.txt')
+        local data = gz:read_string('hello.txt')
         assert(data == 'hello tar')
         "#,
             p = path.to_string_lossy()
@@ -351,16 +420,16 @@ mod test {
     }
 
     #[tokio::test]
-    async fn test_read_gz_save() -> anyhow::Result<()> {
+    async fn test_read_tar_gz_save() -> anyhow::Result<()> {
         let lua: &'static Lua = Box::leak(Box::new(Lua::new()));
         FileModule::registry(lua)?;
-        let path = temp_path("test.tar.gz");
+        let path = temp_path("gz_save.tar.gz");
         let out = temp_path("out.tool");
         make_gz(&path)?;
         lua.load(format!(
             r#"
         local file = require('file')
-        local gz = file.read_gz([[{p}]])
+        local gz = file.read_tar_gz([[{p}]])
         gz:save('bin/tool', [[{o}]])
         "#,
             p = path.to_string_lossy(),
@@ -371,6 +440,44 @@ mod test {
         assert_eq!(std::fs::read(&out)?, b"binary");
         let _ = std::fs::remove_file(&path);
         let _ = std::fs::remove_file(&out);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn test_extract() -> anyhow::Result<()> {
+        let lua: &'static Lua = Box::leak(Box::new(Lua::new()));
+        FileModule::registry(lua)?;
+        let gz_path = temp_path("ex.tar.gz");
+        let zip_path = temp_path("ex.zip");
+        let gz_dir = temp_path("gz_out");
+        let zip_dir = temp_path("zip_out");
+        make_gz(&gz_path)?;
+        make_zip(&zip_path)?;
+        lua.load(format!(
+            r#"
+        local file = require('file')
+        file.read_tar_gz([[{g}]]):extract([[{gd}]])
+        file.read_zip([[{z}]]):extract([[{zd}]])
+        "#,
+            g = gz_path.to_string_lossy(),
+            gd = gz_dir.to_string_lossy(),
+            z = zip_path.to_string_lossy(),
+            zd = zip_dir.to_string_lossy()
+        ))
+        .exec_async()
+        .await?;
+        assert_eq!(
+            std::fs::read_to_string(gz_dir.join("hello.txt"))?,
+            "hello tar"
+        );
+        assert_eq!(
+            std::fs::read_to_string(zip_dir.join("wpmz/template.kml"))?,
+            "<Document></Document>"
+        );
+        let _ = std::fs::remove_file(&gz_path);
+        let _ = std::fs::remove_file(&zip_path);
+        let _ = std::fs::remove_dir_all(&gz_dir);
+        let _ = std::fs::remove_dir_all(&zip_dir);
         Ok(())
     }
 }

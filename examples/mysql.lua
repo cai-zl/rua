@@ -11,3 +11,7 @@ end
 local res = mysql.execute([[INSERT INTO todo (title, content) VALUES('hello','world')]])
 -- 1
 print(res)
+
+-- 支持参数绑定, 防止SQL注入
+local rows = mysql.query("select * from todo where id > ?", 1)
+mysql.close()

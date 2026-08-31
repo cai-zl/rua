@@ -17,7 +17,7 @@ impl UtilModule {
         Ok(Uuid::new_v4().to_string())
     }
 
-    fn timestamp(_: &Lua, _: ()) -> LuaResult<i64> {
+    fn timestamp_ms(_: &Lua, _: ()) -> LuaResult<i64> {
         let now = time::OffsetDateTime::now_utc();
         let timestamp = now.unix_timestamp() * 1000 + now.millisecond() as i64;
         Ok(timestamp)
@@ -31,7 +31,7 @@ impl LuaModule for UtilModule {
         let module = lua.create_table()?;
         module.set("sleep", lua.create_async_function(Self::sleep)?)?;
         module.set("uuid", lua.create_function(Self::uuid)?)?;
-        module.set("timestamp", lua.create_function(Self::timestamp)?)?;
+        module.set("timestamp_ms", lua.create_function(Self::timestamp_ms)?)?;
         lua.register_module("util", module)?;
         Ok(())
     }

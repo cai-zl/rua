@@ -1,5 +1,5 @@
 local task      = require("task")
-local context   = require("context")
+local runtime   = require("runtime")
 
 -- 所有类型的任务都可自由选择是否传递参数
 
@@ -46,4 +46,4 @@ delay_task:repeat_run(10, { name = "tom" })
 -- 循环/延时任务可通过stop提前停止
 -- loop_task:stop()
 
-context.ctrl_c()
+runtime.ctrl_c()
