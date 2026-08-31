@@ -1,0 +1,26 @@
+local util = require("util")
+
+-- 休眠(毫秒)
+util.sleep(10)
+
+-- uuid v4
+print(util.uuid())
+
+-- 毫秒时间戳
+print(util.timestamp_ms())
+
+-- 当前本地时间 YYYY-MM-DD HH:MM:SS
+print(util.now())
+
+-- 环境变量
+util.set_env("RUA_DEMO", "hello")
+print(util.env("RUA_DEMO"))
+print(util.env("RUA_NOT_EXIST"))
+
+-- base64 编解码
+local encoded = util.base64_encode("hello")
+print(encoded)
+print(util.base64_decode(encoded))
+
+-- 当前工作目录
+print(util.cwd())

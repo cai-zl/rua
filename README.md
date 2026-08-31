@@ -31,7 +31,7 @@ cargo run -- examples/task.lua
 | `serde` | table ↔ JSON、table ↔ XML（`@key` 属性、`#text` 文本、数组为重复元素）：to_json / from_json / to_xml / from_xml |
 | `str` | split / trim 系列 / starts_with / ends_with |
 | `list` | Lua 列表（1 基索引）：push / pop / get / set / insert / remove / clear / to_table |
-| `util` | sleep / uuid / `timestamp_ms` 毫秒时间戳 |
+| `util` | sleep / uuid / `timestamp_ms` / `now` 本地时间 / 环境变量 env / set_env / base64 编解码 / cwd |
 | `ext` | 允许 Lua 侧注册自定义模块表：ext.register(name, tbl) |
 
 各模块完整用法见 [`examples/`](examples/)，每个模块一个可执行示例：
