@@ -7,25 +7,21 @@ pub struct SerdeModule;
 
 impl SerdeModule {
     fn obj_to_json(_lua: &Lua, table: LuaTable) -> LuaResult<String> {
-        match serde_json::to_string(&table) {
-            Ok(j) => Ok(j),
-            Err(_) => Err(LuaError::SerializeError(
-                "table conversion to json error".to_string(),
-            )),
-        }
+        serde_json::to_string(&table)
+            .map_err(|e| LuaError::SerializeError(format!("table conversion to json error: {e}")))
     }
 
     fn json_to_obj(lua: &Lua, json: String) -> LuaResult<LuaValue> {
         match serde_json::from_str::<Value>(&json) {
             Ok(j) => Ok(lua.to_value(&j)?),
-            Err(_) => Err(LuaError::SerializeError(
-                "json conversion to table error".to_string(),
-            )),
+            Err(e) => Err(LuaError::SerializeError(format!(
+                "json conversion to table error: {e}"
+            ))),
         }
     }
 
     fn xml_to_obj(lua: &Lua, xml: String) -> LuaResult<LuaTable> {
-        Ok(XmlElement::xml_to_table(lua, &xml)?)
+        XmlElement::xml_to_table(lua, &xml)
     }
 }
 
@@ -40,10 +36,7 @@ impl StatelessModule for SerdeModule {
             "json_to_obj",
             lua.create_function(SerdeModule::json_to_obj)?,
         )?;
-        module.set(
-            "xml_to_obj",
-            lua.create_function(SerdeModule::xml_to_obj)?,
-        )?;
+        module.set("xml_to_obj", lua.create_function(SerdeModule::xml_to_obj)?)?;
         lua.register_module("serde", module)?;
         Ok(())
     }
@@ -78,11 +71,11 @@ impl XmlElement {
                     let name = String::from_utf8_lossy(e.name().0).to_string();
                     let mut attributes = Vec::new();
                     for attr in e.attributes() {
-                        if let Ok(attr) = attr {
-                            let key = String::from_utf8_lossy(attr.key.0).to_string();
-                            let value = String::from_utf8_lossy(&attr.value).to_string();
-                            attributes.push((key, value));
-                        }
+                        let attr = attr
+                            .map_err(|err| anyhow::anyhow!("xml attribute parse error: {err}"))?;
+                        let key = String::from_utf8_lossy(attr.key.0).to_string();
+                        let value = String::from_utf8_lossy(&attr.value).to_string();
+                        attributes.push((key, value));
                     }
                     stack.push(XmlElement {
                         name,
@@ -101,11 +94,11 @@ impl XmlElement {
                     }
                 }
                 quick_xml::events::Event::Text(e) => {
-                    let text = String::from_utf8_lossy(&e.to_vec()).to_string();
-                    if !text.trim().is_empty() {
-                        if let Some(parent) = stack.last_mut() {
-                            parent.text = Some(text);
-                        }
+                    let text = String::from_utf8_lossy(&e).to_string();
+                    if !text.trim().is_empty()
+                        && let Some(parent) = stack.last_mut()
+                    {
+                        parent.text = Some(text);
                     }
                 }
                 quick_xml::events::Event::Eof => break,
@@ -145,7 +138,7 @@ impl XmlElement {
         for (name, children) in grouped_children {
             if children.len() == 1 {
                 // Single child - add as single value
-                table.set(name.clone(), Self::xml_element_to_table(lua, &children[0])?)?;
+                table.set(name.clone(), Self::xml_element_to_table(lua, children[0])?)?;
             } else {
                 // Multiple children with same name - add as array
                 let child_array = lua.create_table()?;
@@ -165,23 +158,26 @@ mod test {
 
     use mlua::prelude::*;
 
-    use crate::module::{StatelessModule, file::FileModule, serde::SerdeModule};
+    use crate::module::{StatelessModule, serde::SerdeModule};
 
-    #[tokio::test]
-    async fn xml_test() -> anyhow::Result<()> {
+    #[test]
+    fn xml_test() -> anyhow::Result<()> {
         let lua = Lua::new();
         SerdeModule::registry(&lua)?;
-        FileModule::registry(&lua)?;
-        lua.load(r#"
+        lua.load(
+            r#"
         local serde = require('serde')
-        local file = require('file')
-        local zip = file.read_zip([[C:\Users\GDU\Downloads\GDUTrack_20260202155058_qy809.kmz]])
-        local xml = zip:read_to_string('wpmz/template.kml')
-        local data = serde.xml_to_obj(xml)
-        print(data['Document']['wpml:updateTime'])
+        local data = serde.xml_to_obj('<Document attr="1"><wpml:updateTime>123</wpml:updateTime><Items><i>1</i><i>2</i></Items></Document>')
+        assert(data['wpml:updateTime']['#text'] == '123')
+        assert(data['@attr'] == '1')
+        assert(#data['Items']['i'] == 2)
         local json = serde.obj_to_json(data)
-        print(json)
-        "#).exec_async().await?;
+        assert(type(json) == 'string')
+        local back = serde.json_to_obj(json)
+        assert(back['wpml:updateTime']['#text'] == '123')
+        "#,
+        )
+        .exec()?;
         Ok(())
     }
 }

@@ -1,40 +1,65 @@
+use anyhow::Context;
 use std::collections::HashMap;
+use std::sync::OnceLock;
+use std::time::Duration;
 
 use mlua::prelude::*;
 use reqwest::{Client, Response, multipart::Form};
 use tokio::fs;
+use tokio::io::AsyncWriteExt;
 
 use crate::module::StatelessModule;
+
+static CLIENT: OnceLock<Client> = OnceLock::new();
+
+fn client() -> &'static Client {
+    CLIENT.get_or_init(|| {
+        Client::builder()
+            .connect_timeout(Duration::from_secs(10))
+            .timeout(Duration::from_secs(60))
+            .build()
+            .expect("failed to build http client")
+    })
+}
 
 pub struct HttpModule;
 
 impl HttpModule {
     async fn download(url: String, path: String) -> anyhow::Result<()> {
-        let res = reqwest::get(url).await?;
-        let data = res.bytes().await?;
-        fs::write(path, data.to_vec()).await?;
+        let mut res = client()
+            .get(&url)
+            .send()
+            .await?
+            .error_for_status()
+            .context("http download request failed")?;
+        let mut file = fs::File::create(&path)
+            .await
+            .context("failed to create download target file")?;
+        while let Some(chunk) = res.chunk().await? {
+            file.write_all(&chunk).await?;
+        }
+        file.flush().await?;
         Ok(())
     }
 
     async fn get(url: String) -> anyhow::Result<HttpResponse> {
-        Ok(HttpResponse::from_response(reqwest::get(url).await?).await?)
+        HttpResponse::from_response(client().get(&url).send().await?).await
     }
 
     async fn post_json(url: String, body: LuaTable) -> anyhow::Result<HttpResponse> {
-        Ok(HttpResponse::from_response(Client::new().post(url).json(&body).send().await?).await?)
+        HttpResponse::from_response(client().post(&url).json(&body).send().await?).await
     }
 
     async fn post_form(url: String, form: LuaTable) -> anyhow::Result<HttpResponse> {
         let mut data = vec![];
         for f in form.pairs::<LuaValue, LuaValue>() {
             let (k, v) = f?;
-            if let Some(k) = k.as_string() {
-                if let Some(v) = v.as_string() {
-                    data.push((k.clone(), v.clone()));
-                }
-            }
+            let (Some(k), Some(v)) = (k.as_string(), v.as_string()) else {
+                return Err(anyhow::anyhow!("form key and value must be strings"));
+            };
+            data.push((k.to_owned(), v.to_owned()));
         }
-        Ok(HttpResponse::from_response(Client::new().post(url).form(&data).send().await?).await?)
+        HttpResponse::from_response(client().post(&url).form(&data).send().await?).await
     }
 }
 
@@ -95,10 +120,15 @@ impl HttpFormDataUserData {
                 _ => {}
             }
         }
-        Ok(
-            HttpResponse::from_response(Client::new().post(url).multipart(multipart).send().await?)
-                .await?,
+        HttpResponse::from_response(
+            client()
+                .post(&url)
+                .multipart(multipart)
+                .send()
+                .await
+                .context("http multipart request failed")?,
         )
+        .await
     }
 }
 
@@ -113,8 +143,7 @@ impl LuaUserData for HttpFormDataUserData {
             Ok(())
         });
         methods.add_async_method_mut("send", async |_lua, mut this, url: String| {
-            this.send(url).await?;
-            Ok(())
+            Ok(this.send(url).await?)
         });
     }
 }
@@ -131,17 +160,11 @@ impl HttpResponse {
         let status = response.status();
         let status_code = status.as_u16();
         let status_msg = status.as_str();
-        let headers = response.headers();
         let mut h: HashMap<String, Vec<String>> = HashMap::new();
-        for (k, v) in headers {
-            let k = k.to_string();
-            if h.contains_key(&k) {
-                if let Some(hs) = h.get_mut(&k) {
-                    hs.push(String::from_utf8_lossy(v.as_bytes()).to_string());
-                }
-            } else {
-                h.insert(k, vec![String::from_utf8_lossy(v.as_bytes()).to_string()]);
-            }
+        for (k, v) in response.headers() {
+            h.entry(k.to_string())
+                .or_default()
+                .push(String::from_utf8_lossy(v.as_bytes()).to_string());
         }
         let text = response.text().await?;
         Ok(Self {

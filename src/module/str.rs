@@ -13,14 +13,11 @@ impl StrModule {
     }
 
     fn trim(lua: &Lua, str: String) -> mlua::Result<mlua::Value> {
-        Ok(lua.to_value(str.trim())?)
+        lua.to_value(str.trim())
     }
 
-    fn parse(_lua: &Lua, str: String) -> mlua::Result<Option<i128>> {
-        Ok(match str.parse::<i128>() {
-            Ok(v) => Some(v),
-            Err(_) => None,
-        })
+    fn parse(_lua: &Lua, str: String) -> mlua::Result<Option<i64>> {
+        Ok(str.parse::<i64>().ok())
     }
 }
 

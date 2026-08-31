@@ -7,19 +7,34 @@ use crate::module::StatelessModule;
 pub struct CommandModule;
 
 impl CommandModule {
-    async fn exec((cmd, out, args): (String, bool, LuaVariadic<String>)) -> anyhow::Result<()> {
-        let mut cmd = tokio::process::Command::new(cmd);
-        if !args.is_empty() {
-            for arg in args {
-                cmd.arg(arg);
-            }
-        }
+    async fn exec(
+        (cmd, out, args): (String, bool, LuaVariadic<String>),
+    ) -> LuaResult<Option<String>> {
+        let mut command = tokio::process::Command::new(&cmd);
+        command.args(args.iter());
         if out {
-            cmd.stdout(Stdio::piped()).spawn()?;
+            command.stdout(Stdio::piped()).stderr(Stdio::piped());
+            let output = command.output().await?;
+            if !output.status.success() {
+                return Err(LuaError::RuntimeError(format!(
+                    "command `{cmd}` exited with status {}: {}",
+                    output.status,
+                    String::from_utf8_lossy(&output.stderr).trim()
+                )));
+            }
+            Ok(Some(
+                String::from_utf8_lossy(&output.stdout).trim().to_string(),
+            ))
         } else {
-            cmd.stdout(Stdio::null()).stderr(Stdio::null()).spawn()?;
+            command.stdout(Stdio::null()).stderr(Stdio::null());
+            let status = command.spawn()?.wait().await?;
+            if !status.success() {
+                return Err(LuaError::RuntimeError(format!(
+                    "command `{cmd}` exited with status {status}"
+                )));
+            }
+            Ok(None)
         }
-        Ok(())
     }
 }
 
@@ -28,9 +43,17 @@ impl CommandModule {
         _lua: &Lua,
         (cmd, out, args): (String, bool, LuaVariadic<String>),
     ) -> LuaResult<()> {
+        let mut command = tokio::process::Command::new(&cmd);
+        command.args(args.iter());
+        if out {
+            command.stdout(Stdio::inherit()).stderr(Stdio::inherit());
+        } else {
+            command.stdout(Stdio::null()).stderr(Stdio::null());
+        }
+        let mut child = command.spawn()?;
         tokio::spawn(async move {
-            if let Err(e) = Self::exec((cmd, out, args)).await {
-                println!("command spawn error: {}", e)
+            if let Err(e) = child.wait().await {
+                println!("command spawn wait error: {}", e);
             }
         });
         Ok(())
@@ -39,11 +62,8 @@ impl CommandModule {
     async fn lua_exec(
         _lua: Lua,
         (cmd, out, args): (String, bool, LuaVariadic<String>),
-    ) -> LuaResult<()> {
-        if let Err(e) = Self::exec((cmd, out, args)).await {
-            println!("command exec error: {}", e)
-        }
-        Ok(())
+    ) -> LuaResult<Option<String>> {
+        Self::exec((cmd, out, args)).await
     }
 }
 

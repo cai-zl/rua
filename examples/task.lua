@@ -43,4 +43,7 @@ delay_task:run({ name = "tom" })
 -- 注: 只有延时任务支持repeat_run函数, 且继续任务必须return true, 否则只会运行一次
 delay_task:repeat_run(10, { name = "tom" })
 
+-- 循环/延时任务可通过stop提前停止
+-- loop_task:stop()
+
 context.ctrl_c()

@@ -1,4 +1,4 @@
-use std::{fs::File, io::Read, path::Path};
+use std::{io::Cursor, io::Read, path::Path};
 
 use flate2::read::GzDecoder;
 use mlua::prelude::*;
@@ -17,8 +17,8 @@ impl FileModule {
         Ok(TarUserData::new(fs::read(&path).await?))
     }
 
-    fn read_zip(_lua: &Lua, path: String) -> LuaResult<ZipUserData> {
-        Ok(ZipUserData::new(std::fs::File::open(&path)?)?)
+    async fn read_zip(_lua: Lua, path: String) -> LuaResult<ZipUserData> {
+        Ok(ZipUserData::new(fs::read(&path).await?)?)
     }
 
     async fn remove_file(_lua: Lua, file: String) -> LuaResult<()> {
@@ -79,7 +79,7 @@ impl StatelessModule for FileModule {
         )?;
         module.set("read_string", lua.create_async_function(Self::read_string)?)?;
         module.set("read_gz", lua.create_async_function(Self::read_gz)?)?;
-        module.set("read_zip", lua.create_function(Self::read_zip)?)?;
+        module.set("read_zip", lua.create_async_function(Self::read_zip)?)?;
         module.set("remove_file", lua.create_async_function(Self::remove_file)?)?;
         module.set("remove_dir", lua.create_async_function(Self::remove_dir)?)?;
         module.set(
@@ -113,7 +113,7 @@ impl TarUserData {
         let gz = GzDecoder::new(&self.data[..]);
         let mut archive = tar::Archive::new(gz);
         for e in archive.entries()? {
-            let _ = &mut e?;
+            e?;
             size += 1;
         }
         Ok(size)
@@ -125,16 +125,16 @@ impl TarUserData {
         for e in archive.entries()? {
             let e = &mut e?;
             let p = e.path()?;
-            if let Some(p) = p.as_os_str().to_str() {
-                if p.eq(&name) {
-                    let mut buf = Vec::with_capacity(1024);
-                    e.read_to_end(&mut buf)?;
-                    std::fs::write(&path, buf)?;
-                    return Ok(());
-                }
+            if let Some(p) = p.as_os_str().to_str()
+                && p.eq(&name)
+            {
+                let mut buf = Vec::with_capacity(1024);
+                e.read_to_end(&mut buf)?;
+                std::fs::write(&path, buf)?;
+                return Ok(());
             }
         }
-        Err(anyhow::anyhow!("File not found".to_string()))
+        Err(anyhow::anyhow!("File not found"))
     }
 
     pub fn read_to_string(&self, name: String) -> anyhow::Result<String> {
@@ -143,15 +143,15 @@ impl TarUserData {
         for e in archive.entries()? {
             let e = &mut e?;
             let p = e.path()?;
-            if let Some(p) = p.as_os_str().to_str() {
-                if p.eq(&name) {
-                    let mut buf = Vec::with_capacity(1024);
-                    e.read_to_end(&mut buf)?;
-                    return Ok(String::from_utf8_lossy(&buf).to_string());
-                }
+            if let Some(p) = p.as_os_str().to_str()
+                && p.eq(&name)
+            {
+                let mut buf = Vec::with_capacity(1024);
+                e.read_to_end(&mut buf)?;
+                return Ok(String::from_utf8_lossy(&buf).to_string());
             }
         }
-        Err(anyhow::anyhow!("File not found".to_string()))
+        Err(anyhow::anyhow!("File not found"))
     }
 
     pub fn files(&self) -> anyhow::Result<Vec<String>> {
@@ -159,7 +159,7 @@ impl TarUserData {
         let gz = GzDecoder::new(&self.data[..]);
         let mut archive = tar::Archive::new(gz);
         for e in archive.entries()? {
-            let e = &mut e?;
+            let e = e?;
             let p = e.path()?;
             if let Some(p) = p.as_os_str().to_str() {
                 files.push(p.to_string());
@@ -183,12 +183,12 @@ impl LuaUserData for TarUserData {
 }
 
 pub struct ZipUserData {
-    archive: zip::ZipArchive<File>,
+    archive: zip::ZipArchive<Cursor<Vec<u8>>>,
 }
 
 impl ZipUserData {
-    pub fn new(f: File) -> anyhow::Result<Self> {
-        let archive = zip::ZipArchive::new(f)?;
+    pub fn new(data: Vec<u8>) -> anyhow::Result<Self> {
+        let archive = zip::ZipArchive::new(Cursor::new(data))?;
         Ok(Self { archive })
     }
 
@@ -212,11 +212,7 @@ impl ZipUserData {
     }
 
     pub fn files(&self) -> anyhow::Result<Vec<String>> {
-        let mut files = vec![];
-        for f in self.archive.file_names() {
-            files.push(f.to_string());
-        }
-        Ok(files)
+        Ok(self.archive.file_names().map(|f| f.to_string()).collect())
     }
 }
 
@@ -235,56 +231,74 @@ impl LuaUserData for ZipUserData {
 
 #[cfg(test)]
 mod test {
+    use std::fs::File;
+    use std::io::Write as _;
+    use std::path::PathBuf;
 
     use mlua::prelude::*;
 
     use crate::module::{StatelessModule, file::FileModule};
 
-    #[tokio::test]
-    async fn test_read_zip_size() -> anyhow::Result<()> {
-        let lua = Lua::new();
-        FileModule::registry(&lua)?;
-        lua.load(
-            r#"
-        local file = require('file')
-        local zip = file.read_zip([[C:\Users\GDU\Downloads\GDUTrack_20260202155058_qy809.kmz]])
-        print(zip:size())
-        "#,
-        )
-        .exec()?;
+    fn temp_path(name: &str) -> PathBuf {
+        std::env::temp_dir().join(format!("rua_file_test_{}_{}", std::process::id(), name))
+    }
+
+    fn make_gz(path: &std::path::Path) -> anyhow::Result<()> {
+        let mut buf = vec![];
+        {
+            let enc = flate2::write::GzEncoder::new(&mut buf, flate2::Compression::default());
+            let mut builder = tar::Builder::new(enc);
+            let mut header = tar::Header::new_gnu();
+            header.set_size(9);
+            header.set_mode(0o644);
+            header.set_cksum();
+            builder.append_data(&mut header, "hello.txt", b"hello tar".as_slice())?;
+            let mut header = tar::Header::new_gnu();
+            header.set_size(6);
+            header.set_mode(0o755);
+            header.set_cksum();
+            builder.append_data(&mut header, "bin/tool", b"binary".as_slice())?;
+            builder.into_inner()?.finish()?;
+        }
+        std::fs::write(path, buf)?;
+        Ok(())
+    }
+
+    fn make_zip(path: &std::path::Path) -> anyhow::Result<()> {
+        let f = File::create(path)?;
+        let mut w = zip::ZipWriter::new(f);
+        w.start_file(
+            "wpmz/template.kml",
+            zip::write::SimpleFileOptions::default(),
+        )?;
+        w.write_all(b"<Document></Document>")?;
+        w.start_file("other.txt", zip::write::SimpleFileOptions::default())?;
+        w.write_all(b"data")?;
+        w.finish()?;
         Ok(())
     }
 
     #[tokio::test]
-    async fn test_read_zip_files() -> anyhow::Result<()> {
+    async fn test_read_zip() -> anyhow::Result<()> {
         let lua = Lua::new();
         FileModule::registry(&lua)?;
-        lua.load(
+        let path = temp_path("test.zip");
+        make_zip(&path)?;
+        lua.load(format!(
             r#"
         local file = require('file')
-        local zip = file.read_zip([[C:\Users\GDU\Downloads\GDUTrack_20260202155058_qy809.kmz]])
-        for key, value in pairs(zip:files()) do
-            print(key .. ' = ' .. value)
-        end
-        "#,
-        )
-        .exec()?;
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn test_read_zip_string() -> anyhow::Result<()> {
-        let lua = Lua::new();
-        FileModule::registry(&lua)?;
-        lua.load(
-            r#"
-        local file = require('file')
-        local zip = file.read_zip([[C:\Users\GDU\Downloads\GDUTrack_20260202155058_qy809.kmz]])
+        local zip = file.read_zip([[{p}]])
+        assert(zip:size() == 2)
+        local names = zip:files()
+        assert(names[1] == 'wpmz/template.kml' or names[2] == 'wpmz/template.kml')
         local data = zip:read_to_string('wpmz/template.kml')
-        print(data)
+        assert(data == '<Document></Document>')
         "#,
-        )
-        .exec()?;
+            p = path.to_string_lossy()
+        ))
+        .exec_async()
+        .await?;
+        let _ = std::fs::remove_file(&path);
         Ok(())
     }
 
@@ -292,81 +306,69 @@ mod test {
     async fn test_read_zip_save() -> anyhow::Result<()> {
         let lua = Lua::new();
         FileModule::registry(&lua)?;
-        lua.load(
+        let path = temp_path("test.zip");
+        let out = temp_path("out.kml");
+        make_zip(&path)?;
+        lua.load(format!(
             r#"
         local file = require('file')
-        local zip = file.read_zip([[C:\Users\GDU\Downloads\GDUTrack_20260202155058_qy809.kmz]])
-        zip:save('wpmz/template.kml', [[C:\Users\GDU\Downloads\test.kml]])
+        local zip = file.read_zip([[{p}]])
+        zip:save('wpmz/template.kml', [[{o}]])
         "#,
-        )
-        .exec()?;
+            p = path.to_string_lossy(),
+            o = out.to_string_lossy()
+        ))
+        .exec_async()
+        .await?;
+        assert_eq!(std::fs::read_to_string(&out)?, "<Document></Document>");
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(&out);
         Ok(())
     }
 
     #[tokio::test]
-    async fn test_read_gz_size() -> anyhow::Result<()> {
+    async fn test_read_gz() -> anyhow::Result<()> {
         let lua = Lua::new();
         FileModule::registry(&lua)?;
-        lua.load(
+        let path = temp_path("test.tar.gz");
+        make_gz(&path)?;
+        lua.load(format!(
             r#"
         local file = require('file')
-        local gz = file.read_gz([[C:\Users\GDU\Downloads\containerd-2.2.1-linux-amd64.tar.gz1]])
-        print(gz:size())
+        local gz = file.read_gz([[{p}]])
+        assert(gz:size() == 2)
+        local data = gz:read_to_string('hello.txt')
+        assert(data == 'hello tar')
         "#,
-        )
+            p = path.to_string_lossy()
+        ))
         .exec_async()
         .await?;
+        let _ = std::fs::remove_file(&path);
         Ok(())
     }
 
     #[tokio::test]
-    async fn test_read_gz_files() -> anyhow::Result<()> {
+    async fn test_read_gz_save() -> anyhow::Result<()> {
         let lua = Lua::new();
         FileModule::registry(&lua)?;
-        lua.load(
+        let path = temp_path("test.tar.gz");
+        let out = temp_path("out.tool");
+        make_gz(&path)?;
+        lua.load(format!(
             r#"
         local file = require('file')
-        local gz = file.read_gz([[C:\Users\GDU\Downloads\containerd-2.2.1-linux-amd64.tar.gz1]])
-        for key, value in pairs(gz:files()) do
-            print(key .. ' = ' .. value)
-        end
+        local gz = file.read_gz([[{p}]])
+        gz:save('bin/tool', [[{o}]])
         "#,
-        )
+            p = path.to_string_lossy(),
+            o = out.to_string_lossy()
+        ))
         .exec_async()
         .await?;
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn test_read_tar_string() -> anyhow::Result<()> {
-        let lua = Lua::new();
-        FileModule::registry(&lua)?;
-        lua.load(
-            r#"
-        local file = require('file')
-        local gz = file.read_gz([[C:\Users\GDU\Downloads\containerd-2.2.1-linux-amd64.tar.gz1]])
-        local data = gz:read_to_string('bin/containerd-shim-runc-v2')
-        print(data)
-        "#,
-        )
-        .exec_async()
-        .await?;
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn test_read_tar_save() -> anyhow::Result<()> {
-        let lua = Lua::new();
-        FileModule::registry(&lua)?;
-        lua.load(
-            r#"
-        local file = require('file')
-        local gz = file.read_gz([[C:\Users\GDU\Downloads\containerd-2.2.1-linux-amd64.tar.gz1]])
-        gz:save('bin/containerd-shim-runc-v2', [[C:\Users\GDU\Downloads\test.kml]])
-        "#,
-        )
-        .exec_async()
-        .await?;
+        assert_eq!(std::fs::read(&out)?, b"binary");
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(&out);
         Ok(())
     }
 }

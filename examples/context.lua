@@ -2,9 +2,13 @@ local context = require("context")
 
 -- 在单独的线程中定时执行脚本或函数
 -- 1000ms执行一次函数
-context.scheduled(function()
+-- 返回值可用于停止定时任务
+local stop = context.scheduled(function()
     print("foo")
 end, 1000)
+
+-- 停止定时任务
+-- stop()
 
 -- 1000ms执行一次脚本
 -- 注: 这里的脚本路径是相对于rua命令的

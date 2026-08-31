@@ -4,7 +4,7 @@ use crate::module::StatelessModule;
 
 /// 为Lua提供数组
 pub struct VectorModule {
-    inner: Vec<LuaTable>,
+    inner: Vec<LuaValue>,
 }
 
 impl VectorModule {
@@ -12,12 +12,12 @@ impl VectorModule {
         Ok(VectorModule { inner: Vec::new() })
     }
 
-    fn push(_lua: &Lua, this: &mut VectorModule, value: LuaTable) -> LuaResult<()> {
+    fn push(_lua: &Lua, this: &mut VectorModule, value: LuaValue) -> LuaResult<()> {
         this.inner.push(value);
         Ok(())
     }
 
-    fn pop(_lua: &Lua, this: &mut VectorModule, _: ()) -> LuaResult<Option<LuaTable>> {
+    fn pop(_lua: &Lua, this: &mut VectorModule, _: ()) -> LuaResult<Option<LuaValue>> {
         Ok(this.inner.pop())
     }
 
@@ -25,11 +25,12 @@ impl VectorModule {
         Ok(this.inner.len())
     }
 
-    fn get(_lua: &Lua, this: &VectorModule, index: usize) -> LuaResult<Option<LuaTable>> {
-        if let Some(value) = this.inner.get(index) {
-            return Ok(Some(value.to_owned()));
-        }
-        return Ok(None);
+    /// 1-based index, consistent with Lua conventions.
+    fn get(_lua: &Lua, this: &VectorModule, index: usize) -> LuaResult<Option<LuaValue>> {
+        Ok(index
+            .checked_sub(1)
+            .and_then(|i| this.inner.get(i))
+            .cloned())
     }
 }
 
@@ -69,9 +70,14 @@ mod vertor_test {
             local vec = vector.new()
             vec:push({'name', 'lisi'})
             vec:push({'name','zhangsan'})
-            print(vec:len())
-            print(vec:get(1)[1])
-            print(vec:len())
+            vec:push(42)
+            assert(vec:len() == 3)
+            assert(vec:get(1)[1] == 'name')
+            assert(vec:get(2)[2] == 'zhangsan')
+            assert(vec:get(3) == 42)
+            assert(vec:get(0) == nil)
+            assert(vec:pop() == 42)
+            assert(vec:len() == 2)
         "#,
         )
         .exec()

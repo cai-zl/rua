@@ -2,27 +2,35 @@ use std::time::Duration;
 
 use mlua::prelude::*;
 
-use crate::{module::StatelessModule, core::util};
+use crate::{core::util, module::StatelessModule};
 
 pub struct ContextModule;
 
 impl ContextModule {
-    fn scheduled(lua: &Lua, (chunk, interval): (LuaValue, u64)) -> LuaResult<()> {
-        let func = Self::parse_value(lua, chunk)?;
-        if let Some(func) = func {
-            let d = Duration::from_millis(interval);
-            tokio::spawn(async move {
-                let mut interval = tokio::time::interval(d);
-                loop {
-                    interval.tick().await;
-                    if let Err(e) = func.call_async::<()>(()).await {
-                        println!("scheduled run error: {}", e);
-                        break;
-                    }
-                }
-            });
+    fn scheduled(lua: &Lua, (chunk, interval): (LuaValue, u64)) -> LuaResult<LuaFunction> {
+        let func = Self::parse_value(lua, chunk)?.ok_or_else(|| {
+            LuaError::RuntimeError("chunk must be a function or a script path".to_string())
+        })?;
+        if interval == 0 {
+            return Err(LuaError::RuntimeError(
+                "scheduled interval cannot be empty".to_string(),
+            ));
         }
-        Ok(())
+        let d = Duration::from_millis(interval);
+        let abort = tokio::spawn(async move {
+            let mut ticker = tokio::time::interval(d);
+            loop {
+                ticker.tick().await;
+                if let Err(e) = func.call_async::<()>(()).await {
+                    println!("scheduled run error: {}", e);
+                }
+            }
+        })
+        .abort_handle();
+        lua.create_function(move |_, _: ()| {
+            abort.abort();
+            Ok(())
+        })
     }
 
     async fn execute(lua: Lua, chunk: LuaValue) -> LuaResult<()> {

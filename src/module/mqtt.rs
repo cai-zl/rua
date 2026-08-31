@@ -26,40 +26,44 @@ impl MqttModule {
         username: Option<String>,
         password: Option<String>,
     ) -> LuaResult<()> {
-        self.mqtt.write().await.id = Some(id);
-        self.mqtt.write().await.host = Some(host);
-        self.mqtt.write().await.port = Some(port);
-        self.mqtt.write().await.username = username;
-        self.mqtt.write().await.password = password;
+        let mut mqtt = self.mqtt.write().await;
+        mqtt.id = Some(id);
+        mqtt.host = Some(host);
+        mqtt.port = Some(port);
+        mqtt.username = username;
+        mqtt.password = password;
         Ok(())
     }
 
     async fn connect(&self, topics: Option<Vec<String>>, callback: LuaFunction) -> LuaResult<()> {
-        let id = self.mqtt.read().await.id.clone();
-        let host = self.mqtt.read().await.host.clone();
-        let port = self.mqtt.read().await.port;
-        if id.is_none() || host.is_none() || port.is_none() {
-            return Err(LuaError::RuntimeError(
-                "id or host or port cannot be empty".to_string(),
-            ));
+        let (id, host, port, username, password) = {
+            let mqtt = self.mqtt.read().await;
+            match (&mqtt.id, &mqtt.host, mqtt.port) {
+                (Some(id), Some(host), Some(port)) => (
+                    id.clone(),
+                    host.clone(),
+                    port,
+                    mqtt.username.clone(),
+                    mqtt.password.clone(),
+                ),
+                _ => {
+                    return Err(LuaError::RuntimeError(
+                        "id or host or port cannot be empty".to_string(),
+                    ));
+                }
+            }
+        };
+        if self.mqtt.read().await.sender_ref.is_some() {
+            return Err(LuaError::RuntimeError("mqtt already connected".to_string()));
         }
-        let mut options = rumqttc::MqttOptions::new(
-            id.clone().unwrap(),
-            host.clone().unwrap(),
-            port.clone().unwrap(),
-        );
+        let mut options = rumqttc::MqttOptions::new(id, host, port);
         options.set_keep_alive(Duration::from_secs(60));
-        let username = self.mqtt.read().await.username.clone();
-        let password = self.mqtt.read().await.password.clone();
-        if username.is_some() && password.is_some() {
-            let u = username.unwrap();
-            let p = password.unwrap();
+        if let (Some(u), Some(p)) = (username, password) {
             options.set_credentials(u, p);
         }
         let (client, mut event_loop) = rumqttc::AsyncClient::new(options, 10);
         if let Some(ts) = topics {
             let topics_sub = ts
-                .clone()
                 .into_iter()
                 .map(|t| SubscribeFilter::new(t, rumqttc::QoS::AtMostOnce))
                 .collect::<Vec<SubscribeFilter>>();
@@ -75,24 +79,30 @@ impl MqttModule {
         self.mqtt.write().await.sender_ref = Some(sender_ref);
         tokio::spawn(async move {
             while let Ok(event) = event_loop.poll().await {
-                if let rumqttc::Event::Incoming(packet) = event {
-                    if let rumqttc::Packet::Publish(v) = packet {
-                        let payload = String::from_utf8_lossy(&v.payload);
-                        let msg = MqttMessage::new(v.topic, payload.to_string());
-                        if let Err(e) = receiver_ref.cast(msg) {
-                            println!("mqtt message handle error: {}.", e);
-                        }
+                if let rumqttc::Event::Incoming(packet) = event
+                    && let rumqttc::Packet::Publish(v) = packet
+                {
+                    let payload = String::from_utf8_lossy(&v.payload);
+                    let msg = MqttMessage::new(v.topic, payload.to_string());
+                    if let Err(e) = receiver_ref.cast(msg) {
+                        println!("mqtt message handle error: {}.", e);
                     }
                 }
             }
+            println!("mqtt event loop stopped (disconnected or connection error)");
         });
         Ok(())
     }
 
     pub async fn send(&self, topic: String, payload: String) -> anyhow::Result<()> {
-        if let Some(sender_ref) = &self.mqtt.read().await.sender_ref {
-            sender_ref.cast(MqttMessage::new(topic, payload))?;
-        }
+        let sender_ref = self
+            .mqtt
+            .read()
+            .await
+            .sender_ref
+            .clone()
+            .ok_or_else(|| anyhow::anyhow!("mqtt not connected"))?;
+        sender_ref.cast(MqttMessage::new(topic, payload))?;
         Ok(())
     }
 }
@@ -145,10 +155,7 @@ pub struct MqttMessage {
 
 impl MqttMessage {
     pub fn new(topic: String, payload: String) -> Self {
-        Self {
-            topic: topic,
-            payload,
-        }
+        Self { topic, payload }
     }
 }
 

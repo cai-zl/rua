@@ -1,5 +1,8 @@
+use anyhow::Context;
 use chrono::{DateTime, NaiveDate, NaiveDateTime, NaiveTime, Utc};
 use mlua::prelude::*;
+use sqlx::Arguments;
+use sqlx::mysql::MySqlArguments;
 use sqlx::{Column, MySql, MySqlPool, Pool, Row, TypeInfo, mysql::MySqlRow};
 use tokio::sync::RwLock;
 
@@ -75,8 +78,8 @@ impl MySqlModule {
                 "TIMESTAMP" => {
                     let v = row.try_get::<Option<DateTime<Utc>>, &str>(cn)?;
                     if let Some(v) = v {
-                        let v = v.timestamp();
-                        res.set(cn, v)?;
+                        let v = v.naive_utc().format("%Y-%m-%d %H:%M:%S");
+                        res.set(cn, v.to_string())?;
                     }
                 }
                 "DATE" => {
@@ -105,50 +108,106 @@ impl MySqlModule {
                     let v = row.try_get::<Option<String>, &str>(cn)?;
                     res.set(cn, v)?;
                 }
-                "BINARY" | "VARBINARY" | "TINYBLOB" | "BLOB" | "MEDIUMBLOB" | "LONGBLOB" => {
+                "DECIMAL" => {
+                    let v = row.try_get::<Option<f64>, &str>(cn)?;
+                    res.set(cn, v)?;
+                }
+                "BINARY" | "VARBINARY" | "TINYBLOB" | "BLOB" | "MEDIUMBLOB" | "LONGBLOB"
+                | "GEOMETRY" => {
                     let v = row.try_get::<Option<Vec<u8>>, &str>(cn)?;
                     res.set(cn, v)?;
                 }
-                "DECIMAL" | "GEOMETRY" | "NULL" => {}
-                _ => {}
+                "NULL" => {}
+                other => {
+                    return Err(anyhow::anyhow!("unsupported column type: {}", other));
+                }
             }
         }
         Ok(res)
     }
 
     async fn connect(&self, url: String) -> anyhow::Result<()> {
-        let pool = MySqlPool::connect(&url).await?;
+        let pool = MySqlPool::connect(&url)
+            .await
+            .context("mysql connect failed")?;
         self.pool.write().await.inner = Some(pool);
         Ok(())
     }
 
-    async fn query(&self, sql: String) -> anyhow::Result<Option<LuaTable>> {
-        if let Some(pool) = &self.pool.write().await.inner {
-            let rows = sqlx::query(&sql).fetch_all(pool).await?;
-            if rows.is_empty() {
-                return Ok(None);
-            }
-            let result = self.lua.create_table()?;
-            let mut vec = vec![];
-            for row in rows.iter() {
-                if let Ok(v) = self.row_to_table(row) {
-                    vec.push(v);
-                }
-            }
-            for i in 0..vec.len() {
-                result.set(i + 1, vec.get(i).unwrap()).unwrap();
-            }
-            return Ok(Some(result));
+    async fn query(
+        &self,
+        sql: String,
+        params: LuaVariadic<LuaValue>,
+    ) -> anyhow::Result<Option<LuaTable>> {
+        let args = Self::bind_params(params)?;
+        let pool = self
+            .pool
+            .read()
+            .await
+            .inner
+            .clone()
+            .ok_or_else(|| anyhow::anyhow!("database not connected."))?;
+        let rows = sqlx::query_with(&sql, args)
+            .fetch_all(&pool)
+            .await
+            .context("mysql query failed")?;
+        if rows.is_empty() {
+            return Ok(None);
         }
-        Err(anyhow::anyhow!("database not connected."))
+        let result = self.lua.create_table()?;
+        for (i, row) in rows.iter().enumerate() {
+            result.set(i + 1, self.row_to_table(row)?)?;
+        }
+        Ok(Some(result))
     }
 
-    async fn execute(&self, sql: String) -> anyhow::Result<u64> {
-        if let Some(pool) = &self.pool.write().await.inner {
-            let r = sqlx::query(&sql).execute(pool).await?;
-            return Ok(r.rows_affected());
+    async fn execute(&self, sql: String, params: LuaVariadic<LuaValue>) -> anyhow::Result<u64> {
+        let args = Self::bind_params(params)?;
+        let pool = self
+            .pool
+            .read()
+            .await
+            .inner
+            .clone()
+            .ok_or_else(|| anyhow::anyhow!("database not connected."))?;
+        let r = sqlx::query_with(&sql, args)
+            .execute(&pool)
+            .await
+            .context("mysql execute failed")?;
+        Ok(r.rows_affected())
+    }
+
+    fn bind_params(params: LuaVariadic<LuaValue>) -> anyhow::Result<MySqlArguments> {
+        let mut args = MySqlArguments::default();
+        fn bind_err<E: std::fmt::Display>(e: E) -> anyhow::Error {
+            anyhow::anyhow!("mysql bind parameter error: {e}")
         }
-        Err(anyhow::anyhow!("database not connected."))
+
+        for p in params {
+            match p {
+                LuaValue::Nil => {
+                    args.add(Option::<String>::None).map_err(bind_err)?;
+                }
+                LuaValue::Boolean(b) => {
+                    args.add(b).map_err(bind_err)?;
+                }
+                LuaValue::Integer(i) => {
+                    args.add(i).map_err(bind_err)?;
+                }
+                LuaValue::Number(n) => {
+                    args.add(n).map_err(bind_err)?;
+                }
+                LuaValue::String(s) => {
+                    args.add(s.to_str()?.to_string()).map_err(bind_err)?;
+                }
+                _ => {
+                    return Err(anyhow::anyhow!(
+                        "unsupported parameter type for mysql binding"
+                    ));
+                }
+            }
+        }
+        Ok(args)
     }
 }
 
@@ -164,14 +223,21 @@ impl StaticStatefulModule for MySqlModule {
         )?;
         module.set(
             "query",
-            lua.create_async_function(async |_lua, sql: String| Ok(self.query(sql).await?))?,
+            lua.create_async_function(
+                async |_lua, (sql, params): (String, LuaVariadic<LuaValue>)| {
+                    Ok(self.query(sql, params).await?)
+                },
+            )?,
         )?;
         module.set(
             "execute",
-            lua.create_async_function(async |_lua, sql: String| Ok(self.execute(sql).await?))?,
+            lua.create_async_function(
+                async |_lua, (sql, params): (String, LuaVariadic<LuaValue>)| {
+                    Ok(self.execute(sql, params).await?)
+                },
+            )?,
         )?;
         lua.register_module("mysql", module)?;
         Ok(())
     }
 }
-

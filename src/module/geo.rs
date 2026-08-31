@@ -14,21 +14,21 @@ impl GeoModule {
         _lua: &Lua,
         (origin, destination): (PointUserData, PointUserData),
     ) -> LuaResult<f64> {
-        Ok(Geodesic.distance(origin.into(), destination.into()))
+        Ok(Geodesic.distance(Point::from(origin), Point::from(destination)))
     }
 
     fn bearing(
         _lua: &Lua,
         (origin, destination): (PointUserData, PointUserData),
     ) -> LuaResult<f64> {
-        Ok(Geodesic.bearing(origin.into(), destination.into()))
+        Ok(Geodesic.bearing(Point::from(origin), Point::from(destination)))
     }
 
     fn destination(
         _lua: &Lua,
         (origin, bearing, distance): (PointUserData, f64, f64),
     ) -> LuaResult<PointUserData> {
-        let destination = Geodesic.destination(origin.into(), bearing, distance);
+        let destination = Geodesic.destination(Point::from(origin), bearing, distance);
         Ok(PointUserData::from(destination))
     }
 }
@@ -54,9 +54,9 @@ impl LuaUserData for PointUserData {
     }
 }
 
-impl Into<Point> for PointUserData {
-    fn into(self) -> Point {
-        Point::new(self.x, self.y)
+impl From<PointUserData> for Point {
+    fn from(value: PointUserData) -> Self {
+        Point::new(value.x, value.y)
     }
 }
 
@@ -79,7 +79,7 @@ impl FromLua for PointUserData {
             });
         }
         Err(LuaError::RuntimeError(
-            "conver to PointUserData error".to_string(),
+            "convert to PointUserData error".to_string(),
         ))
     }
 }

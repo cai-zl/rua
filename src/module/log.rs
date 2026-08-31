@@ -1,4 +1,4 @@
-use colored::Colorize;
+use colored::{ColoredString, Colorize};
 use mlua::prelude::*;
 use time::{OffsetDateTime, UtcOffset, format_description::well_known::Rfc3339};
 
@@ -7,31 +7,32 @@ use crate::module::StatelessModule;
 pub struct LogModule;
 
 impl LogModule {
-    fn now() -> String {
+    fn print(level: ColoredString, msg: &str) {
         let local_offset = UtcOffset::current_local_offset().unwrap_or(UtcOffset::UTC);
         let now = OffsetDateTime::now_utc().to_offset(local_offset);
-        return now.format(&Rfc3339).unwrap();
+        let ts = now
+            .format(&Rfc3339)
+            .unwrap_or_else(|_| now.unix_timestamp().to_string());
+        println!("[{} {}] {}", ts, level, msg);
     }
-}
 
-impl LogModule {
     fn info(_lua: &Lua, msg: String) -> LuaResult<()> {
-        println!("[{} {}] {}", Self::now(), "INFO".green(), msg);
+        Self::print("INFO".green(), &msg);
         Ok(())
     }
 
     fn debug(_lua: &Lua, msg: String) -> LuaResult<()> {
-        println!("[{} {}] {}", Self::now(), "DEBUG".blue(), msg);
+        Self::print("DEBUG".blue(), &msg);
         Ok(())
     }
 
     fn warn(_lua: &Lua, msg: String) -> LuaResult<()> {
-        println!("[{} {}] {}", Self::now(), "WARN".yellow(), msg);
+        Self::print("WARN".yellow(), &msg);
         Ok(())
     }
 
     fn error(_lua: &Lua, msg: String) -> LuaResult<()> {
-        println!("[{} {}] {}", Self::now(), "ERROR".red(), msg);
+        Self::print("ERROR".red(), &msg);
         Ok(())
     }
 }

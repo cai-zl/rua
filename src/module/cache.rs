@@ -30,13 +30,13 @@ impl StaticStatefulModule for CacheModule {
         module.set(
             "set",
             lua.create_async_function(async |_lua, (k, v): (String, LuaValue)| {
-                Ok(self.inner.write().await.set(k, v)?)
+                self.inner.write().await.set(k, v)
             })?,
         )?;
         module.set(
             "del",
             lua.create_async_function(async |_lua, k: String| {
-                Ok(self.inner.read().await.set(k, LuaNil)?)
+                self.inner.write().await.set(k, LuaNil)
             })?,
         )?;
         lua.register_module("cache", module)?;
