@@ -8,7 +8,7 @@ use reqwest::{Client, Response, multipart::Form};
 use tokio::fs;
 use tokio::io::AsyncWriteExt;
 
-use crate::module::StatelessModule;
+use crate::module::LuaModule;
 
 static CLIENT: OnceLock<Client> = OnceLock::new();
 
@@ -81,8 +81,10 @@ impl HttpModule {
     }
 }
 
-impl StatelessModule for HttpModule {
-    fn registry(lua: &Lua) -> anyhow::Result<()> {
+impl LuaModule for HttpModule {
+    const NAME: &'static str = "http";
+
+    fn registry(lua: &'static Lua) -> anyhow::Result<()> {
         let module = lua.create_table()?;
         lua.register_userdata_type::<HttpFormDataUserData>(|_| {})?;
         module.set("download", lua.create_async_function(Self::lua_download)?)?;

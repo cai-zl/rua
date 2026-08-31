@@ -3,7 +3,7 @@ use std::time::Duration;
 use mlua::prelude::*;
 use uuid::Uuid;
 
-use crate::module::StatelessModule;
+use crate::module::LuaModule;
 
 pub struct UtilModule;
 
@@ -24,8 +24,10 @@ impl UtilModule {
     }
 }
 
-impl StatelessModule for UtilModule {
-    fn registry(lua: &mlua::Lua) -> anyhow::Result<()> {
+impl LuaModule for UtilModule {
+    const NAME: &'static str = "util";
+
+    fn registry(lua: &'static Lua) -> anyhow::Result<()> {
         let module = lua.create_table()?;
         module.set("sleep", lua.create_async_function(Self::sleep)?)?;
         module.set("uuid", lua.create_function(Self::uuid)?)?;

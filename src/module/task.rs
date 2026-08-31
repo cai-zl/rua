@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use mlua::prelude::*;
 
-use crate::module::StatelessModule;
+use crate::module::LuaModule;
 
 pub enum TaskType {
     Once,
@@ -186,8 +186,10 @@ impl LuaUserData for TaskModule {
     }
 }
 
-impl StatelessModule for TaskModule {
-    fn registry(lua: &mlua::Lua) -> anyhow::Result<()> {
+impl LuaModule for TaskModule {
+    const NAME: &'static str = "task";
+
+    fn registry(lua: &'static Lua) -> anyhow::Result<()> {
         lua.register_userdata_type::<Self>(|_| {})?;
         let module = lua.create_table()?;
         module.set("new", lua.create_function(Self::new)?)?;
@@ -202,7 +204,7 @@ mod task_test {
 
     use mlua::prelude::*;
 
-    use crate::module::{StatelessModule, task::TaskModule};
+    use crate::module::{LuaModule, task::TaskModule};
 
     async fn global_count(lua: &Lua) -> i64 {
         lua.globals().get("count").unwrap()
@@ -210,8 +212,8 @@ mod task_test {
 
     #[tokio::test]
     async fn once_test() {
-        let lua = Lua::new();
-        TaskModule::registry(&lua).unwrap();
+        let lua: &'static Lua = Box::leak(Box::new(Lua::new()));
+        TaskModule::registry(lua).unwrap();
         lua.load(
             r#"
         count = 0
@@ -223,13 +225,13 @@ mod task_test {
         .exec_async()
         .await
         .unwrap();
-        assert_eq!(global_count(&lua).await, 1);
+        assert_eq!(global_count(lua).await, 1);
     }
 
     #[tokio::test]
     async fn loop_test() {
-        let lua = Lua::new();
-        TaskModule::registry(&lua).unwrap();
+        let lua: &'static Lua = Box::leak(Box::new(Lua::new()));
+        TaskModule::registry(lua).unwrap();
         lua.load(
             r#"
         count = 0
@@ -241,17 +243,17 @@ mod task_test {
         .exec()
         .unwrap();
         tokio::time::sleep(Duration::from_millis(100)).await;
-        assert!(global_count(&lua).await >= 1);
+        assert!(global_count(lua).await >= 1);
         lua.load("loop_task:stop()").exec().unwrap();
-        let stopped = global_count(&lua).await;
+        let stopped = global_count(lua).await;
         tokio::time::sleep(Duration::from_millis(100)).await;
-        assert_eq!(global_count(&lua).await, stopped);
+        assert_eq!(global_count(lua).await, stopped);
     }
 
     #[tokio::test]
     async fn delay_test() {
-        let lua = Lua::new();
-        TaskModule::registry(&lua).unwrap();
+        let lua: &'static Lua = Box::leak(Box::new(Lua::new()));
+        TaskModule::registry(lua).unwrap();
         lua.load(
             r#"
         count = 0
@@ -262,15 +264,15 @@ mod task_test {
         )
         .exec()
         .unwrap();
-        assert_eq!(global_count(&lua).await, 0);
+        assert_eq!(global_count(lua).await, 0);
         tokio::time::sleep(Duration::from_millis(200)).await;
-        assert_eq!(global_count(&lua).await, 1);
+        assert_eq!(global_count(lua).await, 1);
     }
 
     #[tokio::test]
     async fn repeat_run_test() {
-        let lua = Lua::new();
-        TaskModule::registry(&lua).unwrap();
+        let lua: &'static Lua = Box::leak(Box::new(Lua::new()));
+        TaskModule::registry(lua).unwrap();
         lua.load(
             r#"
         count = 0
@@ -282,6 +284,6 @@ mod task_test {
         .exec()
         .unwrap();
         tokio::time::sleep(Duration::from_millis(300)).await;
-        assert_eq!(global_count(&lua).await, 3);
+        assert_eq!(global_count(lua).await, 3);
     }
 }

@@ -2,7 +2,7 @@ use std::process::Stdio;
 
 use mlua::prelude::*;
 
-use crate::module::StatelessModule;
+use crate::module::LuaModule;
 
 pub struct CommandModule;
 
@@ -67,8 +67,10 @@ impl CommandModule {
     }
 }
 
-impl StatelessModule for CommandModule {
-    fn registry(lua: &Lua) -> anyhow::Result<()> {
+impl LuaModule for CommandModule {
+    const NAME: &'static str = "command";
+
+    fn registry(lua: &'static Lua) -> anyhow::Result<()> {
         let module = lua.create_table()?;
         module.set("spawn", lua.create_function(Self::lua_spawn)?)?;
         module.set("exec", lua.create_async_function(Self::lua_exec)?)?;

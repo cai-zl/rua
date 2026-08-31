@@ -1,7 +1,7 @@
 use mlua::prelude::*;
 use serde_json::Value;
 
-use crate::module::StatelessModule;
+use crate::module::LuaModule;
 
 pub struct SerdeModule;
 
@@ -25,8 +25,10 @@ impl SerdeModule {
     }
 }
 
-impl StatelessModule for SerdeModule {
-    fn registry(lua: &Lua) -> anyhow::Result<()> {
+impl LuaModule for SerdeModule {
+    const NAME: &'static str = "serde";
+
+    fn registry(lua: &'static Lua) -> anyhow::Result<()> {
         let module = lua.create_table()?;
         module.set(
             "obj_to_json",
@@ -158,12 +160,12 @@ mod test {
 
     use mlua::prelude::*;
 
-    use crate::module::{StatelessModule, serde::SerdeModule};
+    use crate::module::{LuaModule, serde::SerdeModule};
 
     #[test]
     fn xml_test() -> anyhow::Result<()> {
-        let lua = Lua::new();
-        SerdeModule::registry(&lua)?;
+        let lua: &'static Lua = Box::leak(Box::new(Lua::new()));
+        SerdeModule::registry(lua)?;
         lua.load(
             r#"
         local serde = require('serde')

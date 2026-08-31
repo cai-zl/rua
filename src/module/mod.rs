@@ -1,7 +1,28 @@
-use anyhow::anyhow;
 use mlua::prelude::Lua;
 
-use crate::module::prelude::*;
+/// Lua模块统一 trait。
+///
+/// 新增模块步骤:
+/// 1. 在 src/module/ 下新建文件并实现本 trait
+/// 2. 在本文件添加 `mod` 声明, 并把类型加入 [register_module] 的注册列表
+pub trait LuaModule {
+    /// 注册到 Lua 的 require 名称 (用于错误信息)
+    const NAME: &'static str;
+
+    /// 注册模块内容; 需要全局状态的模块在此自行 Box::leak
+    fn registry(lua: &'static Lua) -> anyhow::Result<()>;
+}
+
+/// 依次注册模块, 任一失败则返回带模块名的错误。
+macro_rules! register_modules {
+    ($lua:expr, $($ty:path),+ $(,)?) => {
+        $(
+            if let Err(e) = <$ty>::registry($lua) {
+                return Err(anyhow::anyhow!("{} module load error: {}", <$ty>::NAME, e));
+            }
+        )+
+    };
+}
 
 mod cache;
 mod command;
@@ -13,76 +34,37 @@ mod http;
 mod log;
 mod mqtt;
 mod mysql;
-mod prelude;
 mod serde;
 mod str;
 mod task;
 mod util;
 mod vector;
 
-/// 有状态模块
-pub trait StatefulModule {
-    fn registry(&self, lua: &Lua) -> anyhow::Result<()>;
-}
-
-/// 全局状态模块
-pub trait StaticStatefulModule {
-    fn registry(&'static self, lua: &Lua) -> anyhow::Result<()>;
-}
-
-/// 无状态模块
-pub trait StatelessModule {
-    fn registry(lua: &Lua) -> anyhow::Result<()>;
-}
+use self::{
+    cache::CacheModule, command::CommandModule, context::ContextModule, extension::ExtensionModule,
+    file::FileModule, geo::GeoModule, http::HttpModule, log::LogModule, mqtt::MqttModule,
+    mysql::MySqlModule, serde::SerdeModule, str::StrModule, task::TaskModule, util::UtilModule,
+    vector::VectorModule,
+};
 
 pub fn register_module(lua: &'static Lua) -> anyhow::Result<()> {
-    let cache_module: &'static CacheModule = Box::leak(Box::new(CacheModule::new(lua)));
-    let mqtt_module: &'static MqttModule = Box::leak(Box::new(MqttModule::new()));
-    let mysql_module: &'static MySqlModule = Box::leak(Box::new(MySqlModule::new(lua)));
-    if let Err(e) = mysql_module.registry(lua) {
-        return Err(anyhow!("mysql module load error: {}", e));
-    }
-    if let Err(e) = mqtt_module.registry(lua) {
-        return Err(anyhow!("mqtt module load error: {}", e));
-    }
-    if let Err(e) = SerdeModule::registry(lua) {
-        return Err(anyhow!("serde module load error: {}", e));
-    }
-    if let Err(e) = UtilModule::registry(lua) {
-        return Err(anyhow!("util module load error: {}", e));
-    }
-    if let Err(e) = LogModule::registry(lua) {
-        return Err(anyhow!("log module load error: {}", e));
-    }
-    if let Err(e) = cache_module.registry(lua) {
-        return Err(anyhow!("cache module load error: {}", e));
-    }
-    if let Err(e) = TaskModule::registry(lua) {
-        return Err(anyhow!("task module load error: {}", e));
-    }
-    if let Err(e) = VectorModule::registry(lua) {
-        return Err(anyhow!("vector module load error: {}", e));
-    }
-    if let Err(e) = ContextModule::registry(lua) {
-        return Err(anyhow!("context module load error: {}", e));
-    }
-    if let Err(e) = ExtensionModule::registry(lua) {
-        return Err(anyhow!("ext module load error: {}", e));
-    }
-    if let Err(e) = StrModule::registry(lua) {
-        return Err(anyhow!("str module load error: {}", e));
-    }
-    if let Err(e) = CommandModule::registry(lua) {
-        return Err(anyhow!("command module load error: {}", e));
-    }
-    if let Err(e) = GeoModule::registry(lua) {
-        return Err(anyhow!("geo module load error: {}", e));
-    }
-    if let Err(e) = FileModule::registry(lua) {
-        return Err(anyhow!("file module load error: {}", e));
-    }
-    if let Err(e) = HttpModule::registry(lua) {
-        return Err(anyhow!("http module load error: {}", e));
-    }
+    register_modules!(
+        lua,
+        CacheModule,
+        MqttModule,
+        MySqlModule,
+        SerdeModule,
+        UtilModule,
+        LogModule,
+        TaskModule,
+        VectorModule,
+        ContextModule,
+        ExtensionModule,
+        StrModule,
+        CommandModule,
+        GeoModule,
+        FileModule,
+        HttpModule,
+    );
     Ok(())
 }

@@ -1,6 +1,6 @@
 use mlua::prelude::*;
 
-use crate::module::StatelessModule;
+use crate::module::LuaModule;
 
 /// 为Lua提供数组
 pub struct VectorModule {
@@ -44,8 +44,10 @@ impl LuaUserData for VectorModule {
     }
 }
 
-impl StatelessModule for VectorModule {
-    fn registry(lua: &Lua) -> anyhow::Result<()> {
+impl LuaModule for VectorModule {
+    const NAME: &'static str = "vector";
+
+    fn registry(lua: &'static Lua) -> anyhow::Result<()> {
         lua.register_userdata_type::<Self>(|_| {})?;
         let module = lua.create_table()?;
         module.set("new", lua.create_function(Self::call)?)?;
@@ -58,12 +60,12 @@ impl StatelessModule for VectorModule {
 mod vertor_test {
     use mlua::Lua;
 
-    use crate::module::{StatelessModule, vector::VectorModule};
+    use crate::module::{LuaModule, vector::VectorModule};
 
     #[test]
     fn test() {
-        let lua = Lua::new();
-        VectorModule::registry(&lua).unwrap();
+        let lua: &'static Lua = Box::leak(Box::new(Lua::new()));
+        VectorModule::registry(lua).unwrap();
         lua.load(
             r#"
             local vector = require('vector')

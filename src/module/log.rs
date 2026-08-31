@@ -2,7 +2,7 @@ use colored::{ColoredString, Colorize};
 use mlua::prelude::*;
 use time::{OffsetDateTime, UtcOffset, format_description::well_known::Rfc3339};
 
-use crate::module::StatelessModule;
+use crate::module::LuaModule;
 
 pub struct LogModule;
 
@@ -37,8 +37,10 @@ impl LogModule {
     }
 }
 
-impl StatelessModule for LogModule {
-    fn registry(lua: &mlua::Lua) -> anyhow::Result<()> {
+impl LuaModule for LogModule {
+    const NAME: &'static str = "log";
+
+    fn registry(lua: &'static Lua) -> anyhow::Result<()> {
         let module = lua.create_table()?;
         module.set("info", lua.create_function(Self::info)?)?;
         module.set("debug", lua.create_function(Self::debug)?)?;
@@ -51,14 +53,14 @@ impl StatelessModule for LogModule {
 
 #[cfg(test)]
 mod log_test {
-    use crate::module::StatelessModule;
+    use crate::module::LuaModule;
     use crate::module::log::LogModule;
     use mlua::Lua;
 
     #[test]
     fn test() {
-        let lua = Lua::new();
-        LogModule::registry(&lua).unwrap();
+        let lua: &'static Lua = Box::leak(Box::new(Lua::new()));
+        LogModule::registry(lua).unwrap();
         lua.load(
             r#"
         local log = require('log')

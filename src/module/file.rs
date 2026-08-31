@@ -4,7 +4,7 @@ use flate2::read::GzDecoder;
 use mlua::prelude::*;
 use tokio::fs;
 
-use crate::module::StatelessModule;
+use crate::module::LuaModule;
 
 pub struct FileModule;
 
@@ -69,8 +69,10 @@ impl FileModule {
     }
 }
 
-impl StatelessModule for FileModule {
-    fn registry(lua: &Lua) -> anyhow::Result<()> {
+impl LuaModule for FileModule {
+    const NAME: &'static str = "file";
+
+    fn registry(lua: &'static Lua) -> anyhow::Result<()> {
         lua.register_userdata_type::<TarUserData>(|_| {})?;
         let module = lua.create_table()?;
         module.set(
@@ -237,7 +239,7 @@ mod test {
 
     use mlua::prelude::*;
 
-    use crate::module::{StatelessModule, file::FileModule};
+    use crate::module::{LuaModule, file::FileModule};
 
     fn temp_path(name: &str) -> PathBuf {
         std::env::temp_dir().join(format!("rua_file_test_{}_{}", std::process::id(), name))
@@ -280,8 +282,8 @@ mod test {
 
     #[tokio::test]
     async fn test_read_zip() -> anyhow::Result<()> {
-        let lua = Lua::new();
-        FileModule::registry(&lua)?;
+        let lua: &'static Lua = Box::leak(Box::new(Lua::new()));
+        FileModule::registry(lua)?;
         let path = temp_path("test.zip");
         make_zip(&path)?;
         lua.load(format!(
@@ -304,8 +306,8 @@ mod test {
 
     #[tokio::test]
     async fn test_read_zip_save() -> anyhow::Result<()> {
-        let lua = Lua::new();
-        FileModule::registry(&lua)?;
+        let lua: &'static Lua = Box::leak(Box::new(Lua::new()));
+        FileModule::registry(lua)?;
         let path = temp_path("test.zip");
         let out = temp_path("out.kml");
         make_zip(&path)?;
@@ -328,8 +330,8 @@ mod test {
 
     #[tokio::test]
     async fn test_read_gz() -> anyhow::Result<()> {
-        let lua = Lua::new();
-        FileModule::registry(&lua)?;
+        let lua: &'static Lua = Box::leak(Box::new(Lua::new()));
+        FileModule::registry(lua)?;
         let path = temp_path("test.tar.gz");
         make_gz(&path)?;
         lua.load(format!(
@@ -350,8 +352,8 @@ mod test {
 
     #[tokio::test]
     async fn test_read_gz_save() -> anyhow::Result<()> {
-        let lua = Lua::new();
-        FileModule::registry(&lua)?;
+        let lua: &'static Lua = Box::leak(Box::new(Lua::new()));
+        FileModule::registry(lua)?;
         let path = temp_path("test.tar.gz");
         let out = temp_path("out.tool");
         make_gz(&path)?;

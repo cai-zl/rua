@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use mlua::prelude::*;
 
-use crate::{core::util, module::StatelessModule};
+use crate::{core::util, module::LuaModule};
 
 pub struct ContextModule;
 
@@ -72,8 +72,10 @@ impl ContextModule {
     }
 }
 
-impl StatelessModule for ContextModule {
-    fn registry(lua: &Lua) -> anyhow::Result<()> {
+impl LuaModule for ContextModule {
+    const NAME: &'static str = "context";
+
+    fn registry(lua: &'static Lua) -> anyhow::Result<()> {
         let module = lua.create_table()?;
         module.set("scheduled", lua.create_function(Self::scheduled)?)?;
         module.set("execute", lua.create_async_function(Self::execute)?)?;

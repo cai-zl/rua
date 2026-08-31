@@ -1,22 +1,20 @@
 use mlua::prelude::*;
 use tokio::sync::RwLock;
 
-use crate::module::StaticStatefulModule;
+use crate::module::LuaModule;
 
 pub struct CacheModule {
     inner: RwLock<LuaTable>,
 }
 
 impl CacheModule {
-    pub fn new(lua: &Lua) -> Self {
+    pub fn new(lua: &'static Lua) -> Self {
         CacheModule {
             inner: RwLock::new(lua.create_table().unwrap()),
         }
     }
-}
 
-impl StaticStatefulModule for CacheModule {
-    fn registry(&'static self, lua: &Lua) -> anyhow::Result<()> {
+    fn register(&'static self, lua: &Lua) -> anyhow::Result<()> {
         let module = lua.create_table()?;
         module.set(
             "get",
@@ -41,5 +39,14 @@ impl StaticStatefulModule for CacheModule {
         )?;
         lua.register_module("cache", module)?;
         Ok(())
+    }
+}
+
+impl LuaModule for CacheModule {
+    const NAME: &'static str = "cache";
+
+    fn registry(lua: &'static Lua) -> anyhow::Result<()> {
+        let module: &'static CacheModule = Box::leak(Box::new(CacheModule::new(lua)));
+        module.register(lua)
     }
 }

@@ -11,14 +11,12 @@
 
 Flow: `src/main.rs` → `core::Context::new()` (leaks a `&'static Lua` via `Box::leak`) → `module::register_module(lua)` → executes the script with `exec_async`.
 
-Adding a Lua module requires **all three** steps or it won't be visible to scripts:
+Adding a Lua module requires **both** steps or it won't be visible to scripts:
 
-1. New file in `src/module/` implementing one of the traits in `src/module/mod.rs`:
-   - `StatelessModule` — `fn registry(lua: &Lua)` (no captured state, e.g. `task`)
-   - `StatefulModule` — method on `&self`
-   - `StaticStatefulModule` — `fn registry(&'static self, lua: &Lua)`; struct must be `Box::leak`-ed in `register_module` (e.g. `cache`, `mqtt`, `mysql`)
-2. Add `mod` declaration in `src/module/mod.rs` and re-export in `src/module/prelude.rs`.
-3. Call `<Module>::registry(&lua)` inside `register_module` in `src/module/mod.rs` (order there is registration order only).
+1. New file in `src/module/` implementing the `LuaModule` trait (`src/module/mod.rs`):
+   - `const NAME: &'static str` — the `require` name, used in error messages
+   - `fn registry(lua: &'static Lua)` — registers the module table; modules needing global state (`cache`, `mqtt`, `mysql`) `Box::leak` themselves inside and delegate to an inherent `register(&'static self, ...)` method
+2. Add `mod` declaration in `src/module/mod.rs` (with the `use self::{...}` import) and add the type to the `register_modules!` list in `register_module`.
 
 ## Verification
 

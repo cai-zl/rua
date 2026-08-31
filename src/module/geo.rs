@@ -1,7 +1,7 @@
 use geo::{Bearing, Destination, Distance, Geodesic, Point};
 use mlua::prelude::*;
 
-use crate::module::StatelessModule;
+use crate::module::LuaModule;
 
 pub struct GeoModule;
 
@@ -84,8 +84,10 @@ impl FromLua for PointUserData {
     }
 }
 
-impl StatelessModule for GeoModule {
-    fn registry(lua: &Lua) -> anyhow::Result<()> {
+impl LuaModule for GeoModule {
+    const NAME: &'static str = "geo";
+
+    fn registry(lua: &'static Lua) -> anyhow::Result<()> {
         lua.register_userdata_type::<PointUserData>(|_| {})?;
         let module = lua.create_table()?;
         module.set("point", lua.create_function(Self::point)?)?;

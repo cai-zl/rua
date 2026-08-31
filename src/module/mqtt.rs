@@ -5,7 +5,7 @@ use ractor::{Actor, ActorProcessingErr, ActorRef};
 use rumqttc::{AsyncClient, SubscribeFilter};
 use tokio::sync::RwLock;
 
-use crate::module::StaticStatefulModule;
+use crate::module::LuaModule;
 
 pub struct MqttModule {
     mqtt: RwLock<Mqtt>,
@@ -107,8 +107,8 @@ impl MqttModule {
     }
 }
 
-impl StaticStatefulModule for MqttModule {
-    fn registry(&'static self, lua: &Lua) -> anyhow::Result<()> {
+impl MqttModule {
+    fn register(&'static self, lua: &Lua) -> anyhow::Result<()> {
         let module = lua.create_table()?;
         module.set(
             "init",
@@ -144,6 +144,15 @@ impl StaticStatefulModule for MqttModule {
         )?;
         lua.register_module("mqtt", module)?;
         Ok(())
+    }
+}
+
+impl LuaModule for MqttModule {
+    const NAME: &'static str = "mqtt";
+
+    fn registry(_lua: &'static Lua) -> anyhow::Result<()> {
+        let module: &'static MqttModule = Box::leak(Box::new(MqttModule::new()));
+        module.register(_lua)
     }
 }
 

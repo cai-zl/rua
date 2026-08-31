@@ -6,7 +6,7 @@ use sqlx::mysql::MySqlArguments;
 use sqlx::{Column, MySql, MySqlPool, Pool, Row, TypeInfo, mysql::MySqlRow};
 use tokio::sync::RwLock;
 
-use crate::module::StaticStatefulModule;
+use crate::module::LuaModule;
 
 pub struct InnerMysqlPool {
     inner: Option<Pool<MySql>>,
@@ -211,8 +211,8 @@ impl MySqlModule {
     }
 }
 
-impl StaticStatefulModule for MySqlModule {
-    fn registry(&'static self, lua: &Lua) -> anyhow::Result<()> {
+impl MySqlModule {
+    fn register(&'static self, lua: &Lua) -> anyhow::Result<()> {
         let module = lua.create_table()?;
         module.set(
             "connect",
@@ -239,5 +239,14 @@ impl StaticStatefulModule for MySqlModule {
         )?;
         lua.register_module("mysql", module)?;
         Ok(())
+    }
+}
+
+impl LuaModule for MySqlModule {
+    const NAME: &'static str = "mysql";
+
+    fn registry(lua: &'static Lua) -> anyhow::Result<()> {
+        let module: &'static MySqlModule = Box::leak(Box::new(MySqlModule::new(lua)));
+        module.register(lua)
     }
 }

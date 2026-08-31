@@ -1,6 +1,6 @@
 use mlua::{Lua, LuaSerdeExt};
 
-use crate::module::StatelessModule;
+use crate::module::LuaModule;
 
 pub struct StrModule;
 
@@ -21,8 +21,10 @@ impl StrModule {
     }
 }
 
-impl StatelessModule for StrModule {
-    fn registry(lua: &mlua::Lua) -> anyhow::Result<()> {
+impl LuaModule for StrModule {
+    const NAME: &'static str = "str";
+
+    fn registry(lua: &'static Lua) -> anyhow::Result<()> {
         let module = lua.create_table()?;
         module.set("split", lua.create_function(Self::split)?)?;
         module.set("trim", lua.create_function(Self::trim)?)?;

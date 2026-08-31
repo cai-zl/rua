@@ -1,6 +1,6 @@
 use mlua::prelude::*;
 
-use crate::module::StatelessModule;
+use crate::module::LuaModule;
 
 pub struct ExtensionModule;
 
@@ -11,8 +11,10 @@ impl ExtensionModule {
     }
 }
 
-impl StatelessModule for ExtensionModule {
-    fn registry(lua: &mlua::Lua) -> anyhow::Result<()> {
+impl LuaModule for ExtensionModule {
+    const NAME: &'static str = "ext";
+
+    fn registry(lua: &'static Lua) -> anyhow::Result<()> {
         let module = lua.create_table()?;
         module.set(
             "create_ext_module",
