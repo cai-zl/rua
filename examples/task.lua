@@ -1,5 +1,6 @@
 local task      = require("task")
 local rt   = require("rt")
+local util = require("util")
 
 -- 所有类型的任务都可自由选择是否传递参数
 -- once 任务用 :run() 立即执行; loop/delay 任务用 :start() 启动后台调度, :stop() 停止
@@ -53,5 +54,14 @@ delay_task:repeat_run(10, { name = "tom" })
 -- cron 任务: 第3个参数为表达式, 5 段 (分 时 日 月 周) 或 6 段 (秒 分 时 日 月 周), 按本地时间; 错过的时刻不补跑
 local cron_task = task.new("cron", function() print("cron task") end, "0 3 * * *")
 -- cron_task:start()
+
+-- 函数可直接使用上面逻辑里的 local (标准 Lua 闭包, 引用捕获): 后台任务改的就是主 chunk 的那个变量
+local hits = 0
+task.new("loop", function()
+    hits = hits + 1
+    return hits < 3 -- 跑满 3 次自动结束
+end, 100):start()
+util.sleep(500)
+print("hits:", hits) -- 输出 hits: 3
 
 rt.wait_ctrl_c()

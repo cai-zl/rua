@@ -12,6 +12,7 @@ end, 1000)
 
 -- 1000ms执行一次脚本
 -- 注: 这里的脚本路径是相对于rua命令的
+-- 注: 传路径的 schedule/execute/load_func 加载的是独立 chunk, 看不到本文件的 local; 要用上方的变量就传 function
 rt.schedule("./examples/context_script.lua", 1000)
 
 -- 仅执行一次函数

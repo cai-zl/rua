@@ -281,6 +281,14 @@ ext.list() ext.has(name) ext.unregister(name)   -- built-in names and duplicates
 - **task/schedule/spawn handlers**: avoid long synchronous loops — the Lua VM is
   cooperatively scheduled, one blocking handler stalls all timers and mqtt
   callbacks. Set `timeout_ms` so runaway handlers get interrupted.
+- **closures**: handlers are plain Lua closures — a function passed to
+  `project.task`, `task.new`, `rt.schedule`/`rt.spawn`/`rt.on_shutdown`/`rt.on_error`,
+  mqtt / `http.serve` / `mysql.transaction` callbacks reads and writes the locals
+  declared above it (one VM, shared upvalues; they outlive the main chunk).
+  Only the string-path forms (`rt.schedule("./x.lua", ms)`, `rt.execute(path)`,
+  `rt.load_func(path)`) compile a separate chunk that cannot see another
+  file's locals — pass data via globals, `require` return values or function
+  arguments.
 - **http**: responses buffer up to 10 MB; larger bodies error (use
   `http.download` for files). Per-request timeout via `timeout_ms`.
 - **rt.spawn**: always `:wait()` your handles — a function that fails in a
