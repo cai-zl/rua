@@ -1,11 +1,16 @@
+use std::sync::Arc;
+
 use anyhow::Context;
 use chrono::{DateTime, NaiveDate, NaiveDateTime, NaiveTime, Utc};
 use mlua::prelude::*;
 use sqlx::Arguments;
 use sqlx::mysql::MySqlArguments;
-use sqlx::{Column, MySql, MySqlPool, Pool, Row, TypeInfo, mysql::MySqlRow};
+use sqlx::{
+    Column, MySql, MySqlPool, Pool, Row, TypeInfo, mysql::MySqlRow, pool::PoolConnection,
+};
 use tokio::sync::RwLock;
 
+use crate::core::state::RuntimeState;
 use crate::module::LuaModule;
 
 pub struct InnerMysqlPool {
@@ -14,123 +19,32 @@ pub struct InnerMysqlPool {
 
 pub struct MySqlModule {
     lua: &'static Lua,
-    pool: RwLock<InnerMysqlPool>,
+    pool: Arc<RwLock<InnerMysqlPool>>,
 }
 
 impl MySqlModule {
     pub fn new(lua: &'static Lua) -> Self {
         Self {
             lua,
-            pool: RwLock::new(InnerMysqlPool { inner: None }),
+            pool: Arc::new(RwLock::new(InnerMysqlPool { inner: None })),
         }
     }
 
-    fn row_to_table(&self, row: &MySqlRow) -> anyhow::Result<LuaTable> {
-        let res = self.lua.create_table()?;
-        for c in row.columns().iter() {
-            let cn = c.name();
-            let t = c.type_info();
-            match t.name() {
-                "BOOLEAN" => {
-                    let v = row.try_get::<Option<bool>, &str>(cn)?;
-                    res.set(cn, v)?;
-                }
-                "TINYINT UNSIGNED" | "BIT" => {
-                    let v = row.try_get::<Option<u8>, &str>(cn)?;
-                    res.set(cn, v)?;
-                }
-                "SMALLINT UNSIGNED" | "YEAR" => {
-                    let v = row.try_get::<Option<u16>, &str>(cn)?;
-                    res.set(cn, v)?;
-                }
-                "INT UNSIGNED" | "MEDIUMINT UNSIGNED" => {
-                    let v = row.try_get::<Option<u32>, &str>(cn)?;
-                    res.set(cn, v)?;
-                }
-                "BIGINT UNSIGNED" => {
-                    let v = row.try_get::<Option<u64>, &str>(cn)?;
-                    res.set(cn, v)?;
-                }
-                "TINYINT" => {
-                    let v = row.try_get::<Option<i8>, &str>(cn)?;
-                    res.set(cn, v)?;
-                }
-                "SMALLINT" => {
-                    let v = row.try_get::<Option<i16>, &str>(cn)?;
-                    res.set(cn, v)?;
-                }
-                "INT" | "MEDIUMINT" => {
-                    let v = row.try_get::<Option<i32>, &str>(cn)?;
-                    res.set(cn, v)?;
-                }
-                "BIGINT" => {
-                    let v = row.try_get::<Option<i64>, &str>(cn)?;
-                    res.set(cn, v)?;
-                }
-                "FLOAT" => {
-                    let v = row.try_get::<Option<f32>, &str>(cn)?;
-                    res.set(cn, v)?;
-                }
-                "DOUBLE" => {
-                    let v = row.try_get::<Option<f64>, &str>(cn)?;
-                    res.set(cn, v)?;
-                }
-                "TIMESTAMP" => {
-                    let v = row.try_get::<Option<DateTime<Utc>>, &str>(cn)?;
-                    if let Some(v) = v {
-                        let v = v.naive_utc().format("%Y-%m-%d %H:%M:%S");
-                        res.set(cn, v.to_string())?;
-                    }
-                }
-                "DATE" => {
-                    let v = row.try_get::<Option<NaiveDate>, &str>(cn)?;
-                    if let Some(v) = v {
-                        let v = v.format("%Y-%m-%d");
-                        res.set(cn, v.to_string())?;
-                    }
-                }
-                "TIME" => {
-                    let v = row.try_get::<Option<NaiveTime>, &str>(cn)?;
-                    if let Some(v) = v {
-                        let v = v.format("%H:%M:%S");
-                        res.set(cn, v.to_string())?;
-                    }
-                }
-                "DATETIME" => {
-                    let v = row.try_get::<Option<NaiveDateTime>, &str>(cn)?;
-                    if let Some(v) = v {
-                        let v = v.format("%Y-%m-%d %H:%M:%S");
-                        res.set(cn, v.to_string())?;
-                    }
-                }
-                "JSON" | "VARCHAR" | "TINYTEXT" | "TEXT" | "MEDIUMTEXT" | "LONGTEXT" | "CHAR"
-                | "ENUM" | "SET" => {
-                    let v = row.try_get::<Option<String>, &str>(cn)?;
-                    res.set(cn, v)?;
-                }
-                "DECIMAL" => {
-                    let v = row.try_get::<Option<f64>, &str>(cn)?;
-                    res.set(cn, v)?;
-                }
-                "BINARY" | "VARBINARY" | "TINYBLOB" | "BLOB" | "MEDIUMBLOB" | "LONGBLOB"
-                | "GEOMETRY" => {
-                    let v = row.try_get::<Option<Vec<u8>>, &str>(cn)?;
-                    res.set(cn, v)?;
-                }
-                "NULL" => {}
-                other => {
-                    return Err(anyhow::anyhow!("unsupported column type: {}", other));
-                }
-            }
-        }
-        Ok(res)
-    }
-
-    async fn connect(&self, url: String) -> anyhow::Result<()> {
+    async fn connect(&self, state: &Arc<RuntimeState>, url: String) -> anyhow::Result<()> {
         let pool = MySqlPool::connect(&url)
             .await
             .context("mysql connect failed")?;
-        self.pool.write().await.inner = Some(pool);
+        let close_pool = pool.clone();
+        state.on_shutdown(Box::new(move || {
+            let pool = close_pool.clone();
+            Box::pin(async move {
+                pool.close().await;
+            })
+        }));
+        let old = self.pool.write().await.inner.replace(pool);
+        if let Some(old) = old {
+            old.close().await;
+        }
         Ok(())
     }
 
@@ -165,7 +79,7 @@ impl MySqlModule {
         }
         let result = self.lua.create_table()?;
         for (i, row) in rows.iter().enumerate() {
-            result.set(i + 1, self.row_to_table(row)?)?;
+            result.set(i + 1, row_to_table(self.lua, row)?)?;
         }
         Ok(Some(result))
     }
@@ -184,6 +98,56 @@ impl MySqlModule {
             .await
             .context("mysql execute failed")?;
         Ok(r.rows_affected())
+    }
+
+    /// 事务: 回调收到独占连接句柄 conn (conn:query/conn:execute);
+    /// 回调返回 false 回滚并返回 false, 其余返回值提交并原样返回; 回调报错自动回滚
+    async fn transaction(&self, callback: LuaFunction) -> LuaResult<LuaValue> {
+        let pool = self
+            .pool
+            .read()
+            .await
+            .inner
+            .clone()
+            .ok_or_else(|| anyhow::anyhow!("database not connected."))?;
+        let conn = pool
+            .acquire()
+            .await
+            .context("mysql acquire connection failed")?;
+        let lua = self.lua;
+        let tx = lua.create_userdata(MysqlTxConnUserData { conn })?;
+        {
+            let mut guard = tx.borrow_mut::<MysqlTxConnUserData>()?;
+            sqlx::query("START TRANSACTION")
+                .execute(&mut *guard.conn)
+                .await
+                .context("mysql begin transaction failed")?;
+        }
+        let result = callback.call_async::<LuaValue>(tx.clone()).await;
+        match result {
+            Ok(v) => {
+                let commit = !matches!(&v, LuaValue::Boolean(false));
+                let mut guard = tx.borrow_mut::<MysqlTxConnUserData>()?;
+                if commit {
+                    sqlx::query("COMMIT")
+                        .execute(&mut *guard.conn)
+                        .await
+                        .context("mysql commit failed")?;
+                    Ok(v)
+                } else {
+                    sqlx::query("ROLLBACK")
+                        .execute(&mut *guard.conn)
+                        .await
+                        .context("mysql rollback failed")?;
+                    Ok(LuaValue::Boolean(false))
+                }
+            }
+            Err(e) => {
+                let mut guard = tx.borrow_mut::<MysqlTxConnUserData>()?;
+                let _ = sqlx::query("ROLLBACK").execute(&mut *guard.conn).await;
+                Err(e)
+            }
+        }
     }
 
     fn bind_params(params: LuaVariadic<LuaValue>) -> anyhow::Result<MySqlArguments> {
@@ -220,41 +184,156 @@ impl MySqlModule {
     }
 }
 
-impl MySqlModule {
-    fn register(&'static self, lua: &Lua) -> anyhow::Result<()> {
-        let module = lua.create_table()?;
-        module.set(
-            "connect",
-            lua.create_async_function(async |_lua, url: String| {
-                self.connect(url).await?;
-                Ok(())
-            })?,
-        )?;
-        module.set(
-            "close",
-            lua.create_async_function(async |_lua, _: ()| {
-                self.close().await?;
-                Ok(())
-            })?,
-        )?;
-        module.set(
+/// 单行 MySQL 结果转 Lua 表; 未知列类型尽力降级为字符串/字节, 仍失败则省略该列, 不让整条查询失败
+fn row_to_table(lua: &Lua, row: &MySqlRow) -> anyhow::Result<LuaTable> {
+    let res = lua.create_table()?;
+    for c in row.columns().iter() {
+        let cn = c.name();
+        let t = c.type_info();
+        match t.name() {
+            "BOOLEAN" => {
+                let v = row.try_get::<Option<bool>, &str>(cn)?;
+                res.set(cn, v)?;
+            }
+            "TINYINT UNSIGNED" | "BIT" => {
+                let v = row.try_get::<Option<u8>, &str>(cn)?;
+                res.set(cn, v)?;
+            }
+            "SMALLINT UNSIGNED" | "YEAR" => {
+                let v = row.try_get::<Option<u16>, &str>(cn)?;
+                res.set(cn, v)?;
+            }
+            "INT UNSIGNED" | "MEDIUMINT UNSIGNED" => {
+                let v = row.try_get::<Option<u32>, &str>(cn)?;
+                res.set(cn, v)?;
+            }
+            "BIGINT UNSIGNED" => {
+                let v = row.try_get::<Option<u64>, &str>(cn)?;
+                res.set(cn, v)?;
+            }
+            "TINYINT" => {
+                let v = row.try_get::<Option<i8>, &str>(cn)?;
+                res.set(cn, v)?;
+            }
+            "SMALLINT" => {
+                let v = row.try_get::<Option<i16>, &str>(cn)?;
+                res.set(cn, v)?;
+            }
+            "INT" | "MEDIUMINT" => {
+                let v = row.try_get::<Option<i32>, &str>(cn)?;
+                res.set(cn, v)?;
+            }
+            "BIGINT" => {
+                let v = row.try_get::<Option<i64>, &str>(cn)?;
+                res.set(cn, v)?;
+            }
+            "FLOAT" => {
+                let v = row.try_get::<Option<f32>, &str>(cn)?;
+                res.set(cn, v)?;
+            }
+            "DOUBLE" => {
+                let v = row.try_get::<Option<f64>, &str>(cn)?;
+                res.set(cn, v)?;
+            }
+            "TIMESTAMP" => {
+                let v = row.try_get::<Option<DateTime<Utc>>, &str>(cn)?;
+                if let Some(v) = v {
+                    let v = v.naive_utc().format("%Y-%m-%d %H:%M:%S");
+                    res.set(cn, v.to_string())?;
+                }
+            }
+            "DATE" => {
+                let v = row.try_get::<Option<NaiveDate>, &str>(cn)?;
+                if let Some(v) = v {
+                    let v = v.format("%Y-%m-%d");
+                    res.set(cn, v.to_string())?;
+                }
+            }
+            "TIME" => {
+                let v = row.try_get::<Option<NaiveTime>, &str>(cn)?;
+                if let Some(v) = v {
+                    let v = v.format("%H:%M:%S");
+                    res.set(cn, v.to_string())?;
+                }
+            }
+            "DATETIME" => {
+                let v = row.try_get::<Option<NaiveDateTime>, &str>(cn)?;
+                if let Some(v) = v {
+                    let v = v.format("%Y-%m-%d %H:%M:%S");
+                    res.set(cn, v.to_string())?;
+                }
+            }
+            "JSON" | "VARCHAR" | "TINYTEXT" | "TEXT" | "MEDIUMTEXT" | "LONGTEXT" | "CHAR"
+            | "ENUM" | "SET" => {
+                let v = row.try_get::<Option<String>, &str>(cn)?;
+                res.set(cn, v)?;
+            }
+            "DECIMAL" => {
+                // DECIMAL 为精确小数, 按字符串返回避免 f64 精度丢失 (金额场景)
+                let v = row.try_get::<Option<rust_decimal::Decimal>, &str>(cn)?;
+                if let Some(v) = v {
+                    res.set(cn, v.to_string())?;
+                }
+            }
+            "BINARY" | "VARBINARY" | "TINYBLOB" | "BLOB" | "MEDIUMBLOB" | "LONGBLOB"
+            | "GEOMETRY" => {
+                let v = row.try_get::<Option<Vec<u8>>, &str>(cn)?;
+                res.set(cn, v)?;
+            }
+            "NULL" => {}
+            _ => {
+                let value = match row.try_get::<Option<String>, &str>(cn).ok().flatten() {
+                    Some(s) => Some(LuaValue::String(lua.create_string(&s)?)),
+                    None => match row.try_get::<Option<Vec<u8>>, &str>(cn).ok().flatten() {
+                        Some(b) => Some(LuaValue::String(lua.create_string(&b)?)),
+                        None => None,
+                    },
+                };
+                if let Some(v) = value {
+                    res.set(cn, v)?;
+                }
+            }
+        }
+    }
+    Ok(res)
+}
+
+/// 事务回调收到的独占连接句柄
+pub struct MysqlTxConnUserData {
+    conn: PoolConnection<MySql>,
+}
+
+impl LuaUserData for MysqlTxConnUserData {
+    fn add_methods<M: LuaUserDataMethods<Self>>(methods: &mut M) {
+        methods.add_async_method_mut(
             "query",
-            lua.create_async_function(
-                async |_lua, (sql, params): (String, LuaVariadic<LuaValue>)| {
-                    Ok(self.query(sql, params).await?)
-                },
-            )?,
-        )?;
-        module.set(
+            |_lua, mut this, (sql, params): (String, LuaVariadic<LuaValue>)| async move {
+                let args = MySqlModule::bind_params(params)?;
+                let rows = sqlx::query_with(&sql, args)
+                    .fetch_all(&mut *this.conn)
+                    .await
+                    .context("mysql query failed")?;
+                if rows.is_empty() {
+                    return Ok(None);
+                }
+                let result = _lua.create_table()?;
+                for (i, row) in rows.iter().enumerate() {
+                    result.set(i + 1, row_to_table(&_lua, row)?)?;
+                }
+                Ok(Some(result))
+            },
+        );
+        methods.add_async_method_mut(
             "execute",
-            lua.create_async_function(
-                async |_lua, (sql, params): (String, LuaVariadic<LuaValue>)| {
-                    Ok(self.execute(sql, params).await?)
-                },
-            )?,
-        )?;
-        lua.register_module("mysql", module)?;
-        Ok(())
+            |_lua, mut this, (sql, params): (String, LuaVariadic<LuaValue>)| async move {
+                let args = MySqlModule::bind_params(params)?;
+                let r = sqlx::query_with(&sql, args)
+                    .execute(&mut *this.conn)
+                    .await
+                    .context("mysql execute failed")?;
+                Ok(r.rows_affected())
+            },
+        );
     }
 }
 
@@ -262,7 +341,84 @@ impl LuaModule for MySqlModule {
     const NAME: &'static str = "mysql";
 
     fn registry(lua: &'static Lua) -> anyhow::Result<()> {
-        let module: &'static MySqlModule = Box::leak(Box::new(MySqlModule::new(lua)));
-        module.register(lua)
+        lua.register_userdata_type::<MysqlTxConnUserData>(|_| {})?;
+        let module = Arc::new(MySqlModule::new(lua));
+        let api = lua.create_table()?;
+        let m = module.clone();
+        api.set(
+            "connect",
+            lua.create_async_function(move |_lua, url: String| {
+                let m = m.clone();
+                async move {
+                    let state = RuntimeState::get(&_lua);
+                    m.connect(&state, url).await?;
+                    Ok(())
+                }
+            })?,
+        )?;
+        let m = module.clone();
+        api.set(
+            "close",
+            lua.create_async_function(move |_lua, _: ()| {
+                let m = m.clone();
+                async move {
+                    m.close().await?;
+                    Ok(())
+                }
+            })?,
+        )?;
+        let m = module.clone();
+        api.set(
+            "query",
+            lua.create_async_function(
+                move |_lua, (sql, params): (String, LuaVariadic<LuaValue>)| {
+                    let m = m.clone();
+                    async move { Ok(m.query(sql, params).await?) }
+                },
+            )?,
+        )?;
+        let m = module.clone();
+        api.set(
+            "execute",
+            lua.create_async_function(
+                move |_lua, (sql, params): (String, LuaVariadic<LuaValue>)| {
+                    let m = m.clone();
+                    async move { Ok(m.execute(sql, params).await?) }
+                },
+            )?,
+        )?;
+        let m = module;
+        api.set(
+            "transaction",
+            lua.create_async_function(move |_lua, callback: LuaFunction| {
+                let m = m.clone();
+                async move { m.transaction(callback).await }
+            })?,
+        )?;
+        lua.register_module("mysql", api)?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use mlua::prelude::*;
+
+    use super::MySqlModule;
+
+    #[test]
+    fn bind_params_test() {
+        let lua: &'static Lua = Box::leak(Box::new(Lua::new()));
+        let ok: LuaVariadic<LuaValue> = vec![
+            LuaValue::Nil,
+            LuaValue::Boolean(true),
+            LuaValue::Integer(1),
+            LuaValue::Number(1.5),
+            LuaValue::String(lua.create_string("s").unwrap()),
+        ]
+        .into();
+        assert!(MySqlModule::bind_params(ok).is_ok());
+        let bad: LuaVariadic<LuaValue> = vec![LuaValue::Table(lua.create_table().unwrap())].into();
+        assert!(MySqlModule::bind_params(bad).is_err());
     }
 }
