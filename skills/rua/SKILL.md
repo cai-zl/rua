@@ -109,9 +109,18 @@ project.dep(name)                       -- declare a built-in dep (before requir
 project.task(name, fn, desc?)           -- fn(args); `default` runs on bare `rua run`
 
 local cmd = require("cmd")
-cmd.exec(prog, ...args)                 -- wait, return trimmed stdout; stderr only on error
+cmd.exec(prog, ...args)                 -- wait, return trimmed stdout; nonzero exit raises
 cmd.run(prog, ...args)                  -- wait, output streams live to the terminal; nonzero exit raises
-cmd.spawn(prog, inherit_out, ...args)   -- background; inherit_out=false silences
+cmd.output(prog, ...args)               -- wait, -> { code, stdout, stderr }; never raises on exit code
+cmd.spawn(prog, inherit_out, ...args)   -- background -> handle; inherit_out=false silences
+local c = cmd.new(prog)                 -- builder, setters return self (chainable)
+c:arg(s) c:args({...}) c:cwd(path) c:env({ K = "v" })   -- env merges into the current environment
+c:exec() c:run() c:output()             -- same semantics as the module functions above
+local h = c:spawn(inherit_out?)         -- default true
+h:pid()                                 -- number or nil
+h:wait(timeout_ms?)                     -- exit code (never raises on exit code); raises on timeout
+h:exit_code()                           -- nil while running
+h:kill()                                -- no-op if already exited
 
 local cache = require("cache")
 cache.set(k, v)         -- v may be any Lua value incl. tables
@@ -202,6 +211,8 @@ util.base64_encode(s) util.base64_decode(s) util.cwd()
 
 local ext = require("ext")
 ext.register(name, tbl)                  -- register a Lua table as require-able module
+ext.load(name, path) ext.reload(name)    -- file must `return table`; path is cwd-relative
+ext.list() ext.has(name) ext.unregister(name)   -- built-in names and duplicates raise
 ```
 
 ## Gotchas

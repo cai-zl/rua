@@ -69,7 +69,7 @@ impl RtModule {
 }
 
 /// 检查文件
-fn check_file_path(path: &str) -> anyhow::Result<&Path> {
+pub(crate) fn check_file_path(path: &str) -> anyhow::Result<&Path> {
     let path = Path::new(path);
     if !path.exists() || !path.is_file() {
         return Err(anyhow::anyhow!("file path does not exist or is not a file"));

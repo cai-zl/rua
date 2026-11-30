@@ -30,7 +30,7 @@ rua run             # 执行任务（无任务名执行 default）；rua ls 列�
 | `cache` | 进程内 KV 缓存：get / set / del / has / keys / len / clear |
 | `task` | 任务调度：once 用 `run`，loop / delay 用 `start`，支持参数、`repeat_run`、`:stop()` 取消、可选 handler 超时 |
 | `rt` | 定时执行 `schedule`（返回句柄 `:stop()`，可选超时）、单次执行脚本/函数 `execute`、加载脚本为函数、后台错误钩子 `on_error`、等待 Ctrl+C（`wait_ctrl_c`） |
-| `cmd` | 外部进程：`exec`（等待并捕获输出）、`run`（等待并实时透传输出）、`spawn`（后台执行） |
+| `cmd` | 外部进程：`exec`（等待并捕获输出）、`run`（等待并实时透传输出）、`output`（返回 code / stdout / stderr，非零不报错）、`spawn`（后台执行，返回句柄 `pid / wait / kill / exit_code`）；`cmd.new(prog)` 构造器：`arg / args / cwd / env` + `exec / run / spawn / output` |
 | `file` | 文件读写删、目录操作 |
 | `archive` | tar.gz / zip 读取解包：`read_tar_gz` / `read_zip`，单文件提取与整体解压 |
 | `http` | GET / POST(json/form) / multipart 表单 / 通用 request（自定义 method、headers、body）/ 流式下载 |
@@ -42,7 +42,7 @@ rua run             # 执行任务（无任务名执行 default）；rua ls 列�
 | `str` | split / trim 系列 / starts_with / ends_with |
 | `list` | Lua 列表（1 基索引）：push / pop / get / set / insert / remove / clear / to_table |
 | `util` | sleep / uuid / `timestamp_ms` / `now` 本地时间 / 环境变量 get_env / set_env / base64 编解码 / cwd |
-| `ext` | 允许 Lua 侧注册自定义模块表：ext.register(name, tbl) |
+| `ext` | Lua 侧注册自定义模块：`ext.register(name, tbl)`；`ext.load(name, path)` / `ext.reload(name)` 从文件加载（文件 return table）；`ext.list / has / unregister`；内置名与重复注册报错 |
 | `project` | 项目清单：`project.dep(name)` 声明依赖、`project.task(name, fn, desc?)` 声明任务（配合 `rua new / add / run / ls`） |
 
 各模块完整用法见 [`examples/`](examples/)，每个模块一个可执行示例：

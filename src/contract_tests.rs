@@ -15,9 +15,12 @@ fn examples_compile_and_require_known_modules() -> anyhow::Result<()> {
         }
         let src = std::fs::read_to_string(&path)?;
         lua.load(path.clone()).into_function()?;
-        for name in require_names(&src) {
+        // 示例可通过 ext.register / ext.load 注册非内置模块后再 require
+        let mut known = first_string_args(&src, "ext.register");
+        known.extend(first_string_args(&src, "ext.load"));
+        for name in first_string_args(&src, "require") {
             assert!(
-                module::is_builtin(&name),
+                module::is_builtin(&name) || known.contains(&name),
                 "{} requires unknown module `{}`",
                 path.display(),
                 name
@@ -27,13 +30,13 @@ fn examples_compile_and_require_known_modules() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// 极简 require'x' / require("x") 提取
-fn require_names(src: &str) -> Vec<String> {
+/// 极简 call'x' / call("x") 首个字符串参数提取
+fn first_string_args(src: &str, call: &str) -> Vec<String> {
     let mut names = vec![];
     let bytes = src.as_bytes();
     let mut i = 0;
-    while let Some(pos) = src[i..].find("require") {
-        let mut j = i + pos + "require".len();
+    while let Some(pos) = src[i..].find(call) {
+        let mut j = i + pos + call.len();
         while j < bytes.len() && matches!(bytes[j], b' ' | b'\t' | b'(') {
             j += 1;
         }
@@ -45,7 +48,7 @@ fn require_names(src: &str) -> Vec<String> {
                 continue;
             }
         }
-        i += pos + "require".len();
+        i += pos + call.len();
     }
     names
 }
