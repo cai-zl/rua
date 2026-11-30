@@ -14,8 +14,8 @@ print(util.now())
 
 -- 环境变量
 util.set_env("RUA_DEMO", "hello")
-print(util.env("RUA_DEMO"))
-print(util.env("RUA_NOT_EXIST"))
+print(util.get_env("RUA_DEMO"))
+print(util.get_env("RUA_NOT_EXIST"))
 
 -- base64 编解码
 local encoded = util.base64_encode("hello")

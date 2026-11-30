@@ -1,33 +1,106 @@
-# AGENTS.md
+# Repository Guidelines
 
-## What this repo is
+## Project Overview
 
-`rua` is a Rust binary that executes Lua 5.4 scripts (`mlua`, vendored). Lua modules (`cache`, `task`, `mqtt`, `mysql`, `http`, `file`, `geo`, ...) are implemented in Rust and registered into the Lua runtime.
+`rua` is a Rust binary that executes Lua 5.4 scripts (`mlua 0.11`, vendored — Lua C sources compiled at build time). It ships 16 built-in Lua modules (`cache`, `task`, `archive`, `mqtt`, `mysql`, `http`, `file`, `geo`, ...) implemented in Rust, so scripts get task scheduling, messaging, SQL, HTTP, and filesystem access out of the box.
 
 - Run a script: `cargo run -- examples/task.lua` (single CLI arg = script path; no args = register modules and exit).
-- `examples/*.lua` are the executable usage reference and show each module's Lua API. Some examples (mqtt, mysql) need a live service to actually run.
+- `examples/*.lua` are the executable usage reference and define each module's Lua API contract — when changing a module, keep its example runnable and in sync.
 
-## Architecture
+## Architecture & Data Flow
 
-Flow: `src/main.rs` → `core::Context::new()` (leaks a `&'static Lua` via `Box::leak`) → `module::register_module(lua)` → executes the script with `exec_async`.
+```
+src/main.rs → core::Context::new() → module::register_module(lua) → lua.load(script).exec_async()
+```
 
-Adding a Lua module requires **both** steps or it won't be visible to scripts:
+- `Context::new()` (`src/core/context.rs`) leaks a `&'static Lua` via `Box::leak`; all module state can then hold `'static` references. No REPL, one script per run.
+- `src/module/mod.rs` defines the `LuaModule` trait:
+  - `const NAME: &'static str` — the `require` name, also used in error messages
+  - `fn registry(lua: &'static Lua) -> anyhow::Result<()>`
+- `register_modules!` calls each module's `registry`; first failure aborts startup as `"{NAME} module load error: {e}"`.
+- Stateful modules (`cache`, `mqtt`, `mysql`) hold state in `Arc<RwLock<..>>`; `registry` builds `Arc::new(Module::new(lua))` and every `create_async_function` closure clones the `Arc` into its future (see `cache.rs`). No module-level `Box::leak` — the only intentional leak is the `&'static Lua` in `Context::new()`.
+- Async model: single tokio runtime; Lua-facing functions are `create_async_function`; Rust→Lua callbacks use `call_async`. Background loops are `tokio::spawn` + `interval`; every background task registers its `AbortHandle` in `core::state::RuntimeState` (held in Lua app_data) via `track`/`track_auto`. `RuntimeState` also carries `on_shutdown` resource hooks, the `runtime.on_error` handler, and `report_error` for background failures.
+- Lifecycle: when the script ends (success or error), `Context::start` runs `RuntimeState::shutdown()` — shutdown hooks run first (mqtt disconnect, mysql pool close), then remaining background tasks are aborted. Resource-holding modules register cleanup via `state.on_shutdown(...)`, never relying on Drop.
+- Concurrency semantics: one Lua VM = cooperative scheduling; all Lua calls serialize through the VM lock, so a long synchronous loop in a handler stalls all timers/mqtt callbacks. `task.new` (4th arg) and `runtime.schedule` (3rd arg) accept a per-handler timeout in ms.
 
-1. New file in `src/module/` implementing the `LuaModule` trait (`src/module/mod.rs`):
-   - `const NAME: &'static str` — the `require` name, used in error messages
-   - `fn registry(lua: &'static Lua)` — registers the module table; modules needing global state (`cache`, `mqtt`, `mysql`) `Box::leak` themselves inside and delegate to an inherent `register(&'static self, ...)` method
-2. Add `mod` declaration in `src/module/mod.rs` (with the `use self::{...}` import) and add the type to the `register_modules!` list in `register_module`.
+## Key Directories
 
-## Verification
+- `src/main.rs` — entry point: arg parsing, `Context::new().start(script)`.
+- `src/core/` — `context.rs` (Context + Lua lifetime), `util.rs` (`check_file_path`, `check_path` path validators).
+- `src/module/` — `mod.rs` (trait + macro + registration list) plus one file per Lua module.
+- `examples/` — one runnable `.lua` per module; loaded by `runtime.lua`: `context_script.lua`.
+- `foo/foo.tar.gz1` — tar.gz fixture read by `examples/file.lua`.
 
-- `cargo check` / `cargo test` — tests are inline `#[cfg(test)]` in module files (`file.rs`, `task.rs`, `serde.rs`, `list.rs`, `log.rs`, `str.rs`, `cache.rs`, `util.rs`); none need external services.
-- Single test: `cargo test module::file::tests::<name>`.
-- First build is slow: `mlua` vendored feature compiles Lua C sources from scratch.
-- Rust edition 2024; toolchain must be recent.
+## Development Commands
 
-## Conventions
+```bash
+cargo run -- examples/task.lua        # run a script (mqtt/mysql examples need live services)
+cargo check                           # fast compile gate
+cargo test                            # all 15 inline tests, no external services
+cargo test module::file::test::test_read_zip   # single test: module::<file>::<testmod>::<fn>
+cargo clippy                          # no repo config; defaults apply
+cargo fmt                             # defaults apply
+```
 
-- Commit messages: Conventional Commits with Chinese descriptions, e.g. `feat(sql): 添加mysql支持`.
-- Error messages surfaced to Lua/Rust are English (deliberately changed from Chinese).
-- User-facing runtime errors use `mlua::Error::RuntimeError` / `anyhow!`; no logging crate (plain `println!`).
-- `[profile.release]` is tuned for size (`opt-level = "z"`, `strip`, `lto`) — keep it that way.
+First build is slow: `mlua` `vendored` compiles Lua 5.4 C sources from scratch (needs a C compiler). Release builds are slow by design (`lto` + `codegen-units = 1`).
+
+## Code Conventions & Common Patterns
+
+- **Adding a Lua module requires both steps** or it won't be visible to scripts:
+  1. New file in `src/module/` implementing `LuaModule`
+  2. `mod` declaration + `use self::{...}` in `src/module/mod.rs` **and** the type added to the `register_modules!` list in `register_module`
+  Then add an `examples/<name>.lua`.
+- **Naming**: Lua function names are `snake_case`, verbs first (`get/set/read/write/execute`, `read_/write_/create_/remove_`, `to_/from_` for serde). Stateless/service modules use dot-call (`file.read_string`); objects returned by constructors use colon-call (`task.new(...):start()`, `list.new():push()`, archive handles `:save/:extract`). Verb choices are fixed: deletion is `del` for KV (`cache.del`, Redis-style) and `remove*` for filesystem/list (`file.remove_file`, `list:remove`); once tasks execute with `:run()`, loop/delay scheduling starts with `:start()`; blocking waits are `wait_*` (`runtime.wait_ctrl_c`); env access pairs as `get_env`/`set_env`.
+- **Errors**: user-facing runtime errors are `mlua::Error::RuntimeError` / `anyhow!`, English text (`"index starts at 1"`, `"mqtt already connected"`). Serde failures are `mlua::Error::SerializeError`. Background failures go through `RuntimeState::report_error(source, err)` — calls the `runtime.on_error` Lua hook when registered, else falls back to `println!`. No logging crate — plain `println!` fallback only.
+- **Comments**: mixed Chinese/English inline; commit messages are Conventional Commits with Chinese descriptions (`feat(sql): 添加mysql支持`).
+- **Keep `[profile.release]` size-tuned** (`opt-level = "z"`, `strip`, `lto = true`, `codegen-units = 1`, `panic = "abort"`) — do not undo it.
+- Userdata types must call `lua.register_userdata_type::<T>(...)` before being exposed (task handles, lists, points, archive handles, http form data).
+
+## Module Design Rules (mandatory)
+
+Priority order: async first; UserData-vs-table second; sync is the exception that must justify itself.
+
+**1. Async is the default.** Anything that can block — network, filesystem, contended locks, `sleep`, child processes, more-than-a-few-ms CPU — must be `lua.create_async_function` / `add_async_method[_mut]`. Only pure-CPU, guaranteed-instant work may use `lua.create_function` (sanctioned sync set: `serde`, `str`, `geo`, `list`, `log`, constructors, `util.*`, `runtime.load_func`, `ext.register`, `command.spawn`). Rationale: the Lua VM is cooperatively scheduled — one blocking sync call stalls every timer and mqtt callback. When in doubt, make it async.
+
+- Multi-ms or unbounded work additionally runs inside `tokio::task::spawn_blocking` (pattern: `off_thread` in `archive.rs`).
+- Filesystem stats are async too (`tokio::fs::metadata`/`try_exists`) — see `file.is_file`/`is_dir`/`exists`.
+
+**2. UserData for stateful handles; plain table functions for services.** If a constructor returns something the script keeps calling, that is a userdata type with methods: resources (`archive.read_zip` → `:extract`), builders (`http.multipart`), collections (`list.new`), value objects with fields (`geo.point`), cancellable jobs (`task.new` → `:run/:start/:stop`), exclusive connections (`mysql.transaction` → `conn`). Stateless or process-global-owned modules expose plain functions on the module table (`mqtt.init`, `file.read_string`, `cache.set`). Constructors stay sync and return the userdata; IO/resource methods follow rule 1; in-memory userdata methods may stay sync (`list:push`, `task:stop`).
+
+**3. Every `tokio::spawn` registers into `RuntimeState`** — `track(name, ..)` when a reconnect replaces the old task, `track_auto(..)` otherwise — and every swallowed failure goes through `RuntimeState::report_error`, never a bare `println!`. Resource-holding modules register cleanup via `RuntimeState::on_shutdown`.
+
+**4. Optional Lua args are trailing `Option<T>`** (mlua fills missing values with nil); new parameters are append-only, never reorder or rename.
+
+| Situation | Form | Examples |
+|---|---|---|
+| IO / network / lock / sleep | `create_async_function` | `http.get`, `file.read_string`, `cache.set`, `mqtt.publish` |
+| Long CPU / archive / big file | async + `spawn_blocking` | `archive` handles (`off_thread`) |
+| Pure CPU, instant | `create_function` | `serde.to_json`, `str.trim`, `geo.distance`, `util.uuid` |
+| Script keeps calling the result | userdata type + methods | `task.new`, `list.new`, `http.multipart`, `mysql.transaction` |
+| Stateless service / module-owned state | module table functions | `mqtt.init`, `file.*`, `cache.*` |
+| Background work | `tokio::spawn` + `track`/`track_auto` + `report_error` | `task.rs::spawn_task`, `runtime.rs::schedule` |
+| Resource cleanup | `RuntimeState::on_shutdown` | `mqtt.rs`, `mysql.rs` |
+
+Two deliberate shapes to keep (do not "fix" them): `util` is an intentional grab-bag (time/env/encoding/process) — splitting it fragments the script API; `cache` is process-local KV, sugar over a Lua table with a uniform async entry point — it is not cross-process.
+
+## Important Files
+
+- `src/main.rs` — entry point
+- `src/core/context.rs` — Lua creation/leak + script execution
+- `src/module/mod.rs` — `LuaModule` trait, `register_modules!`, registration order: `CacheModule, MqttModule, MySqlModule, SerdeModule, UtilModule, LogModule, TaskModule, ListModule, RuntimeModule, ExtensionModule, StrModule, CommandModule, GeoModule, FileModule, ArchiveModule, HttpModule`
+- `Cargo.toml` — deps + release profile
+- `README.md` — purpose and module list (Chinese)
+- `examples/*.lua` — per-module API reference
+
+## Runtime/Tooling Preferences
+
+- Rust edition 2024; recent toolchain required. No `rust-toolchain.toml` pin, no `.cargo/config.toml`, no `build.rs`, no CI.
+- `Cargo.lock` is committed; keep it updated with dependency changes.
+- Windows/macOS/Linux all buildable; tests use `std::env::temp_dir()` for file I/O.
+
+## Testing & QA
+
+- Tests are inline `#[cfg(test)]` modules in: `cache.rs`, `archive.rs` (5, `#[tokio::test]`), `list.rs`, `log.rs`, `serde.rs`, `str.rs`, `task.rs` (5, `#[tokio::test]`), `util.rs`, plus `mqtt.rs` (offline error paths) and `mysql.rs` (`bind_params`). All self-contained; `mqtt.rs`/`mysql.rs` need live services for the happy paths. Use `crate::module::testing::lua_with::<XModule>()` for module unit tests. `src/contract_tests.rs` compile-checks every `examples/*.lua` and asserts its `require` names are registered modules — update examples whenever a module API changes.
+- No `tests/` integration dir, no `[dev-dependencies]` (tests reuse regular deps).
+- Pattern in tests: `let lua = crate::module::testing::lua_with::<XModule>();` then execute Lua strings via the shared instance.
+- `mqtt.rs`, `mysql.rs`, `http.rs`, `geo.rs`, `command.rs`, `runtime.rs` have no tests (need live services or are thin wrappers).

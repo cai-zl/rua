@@ -1,6 +1,6 @@
 use anyhow::Context;
 use std::collections::HashMap;
-use std::sync::OnceLock;
+use std::sync::LazyLock;
 use std::time::Duration;
 
 use mlua::prelude::*;
@@ -10,23 +10,22 @@ use tokio::io::AsyncWriteExt;
 
 use crate::module::LuaModule;
 
-static CLIENT: OnceLock<Client> = OnceLock::new();
+/// 上限避免 get/post_json/request 把超大响应整体读进内存导致 OOM (download 本身流式, 不受限)
+const MAX_RESPONSE_BYTES: usize = 10 * 1024 * 1024;
 
-fn client() -> &'static Client {
-    CLIENT.get_or_init(|| {
-        Client::builder()
-            .connect_timeout(Duration::from_secs(10))
-            .timeout(Duration::from_secs(60))
-            .build()
-            .expect("failed to build http client")
-    })
-}
+static CLIENT: LazyLock<Client> = LazyLock::new(|| {
+    Client::builder()
+        .connect_timeout(Duration::from_secs(10))
+        .timeout(Duration::from_secs(60))
+        .build()
+        .expect("failed to build http client")
+});
 
 pub struct HttpModule;
 
 impl HttpModule {
     async fn download(url: String, path: String) -> anyhow::Result<()> {
-        let mut res = client()
+        let mut res = CLIENT
             .get(&url)
             .send()
             .await?
@@ -43,11 +42,11 @@ impl HttpModule {
     }
 
     async fn get(url: String) -> anyhow::Result<HttpResponse> {
-        HttpResponse::from_response(client().get(&url).send().await?).await
+        HttpResponse::from_response(CLIENT.get(&url).send().await?).await
     }
 
     async fn post_json(url: String, body: LuaTable) -> anyhow::Result<HttpResponse> {
-        HttpResponse::from_response(client().post(&url).json(&body).send().await?).await
+        HttpResponse::from_response(CLIENT.post(&url).json(&body).send().await?).await
     }
 
     async fn post_form(url: String, form: LuaTable) -> anyhow::Result<HttpResponse> {
@@ -59,18 +58,22 @@ impl HttpModule {
             };
             data.push((k.to_owned(), v.to_owned()));
         }
-        HttpResponse::from_response(client().post(&url).form(&data).send().await?).await
+        HttpResponse::from_response(CLIENT.post(&url).form(&data).send().await?).await
     }
 
-    /// Generic request: `{ url = "...", method = "GET", headers = {..}, body = "str" | table }`.
+    /// Generic request: `{ url, method = "GET", headers = {..}, body = "str" | table, timeout_ms = 5000 }`.
     async fn request(opts: LuaTable) -> anyhow::Result<HttpResponse> {
         let url: String = opts.get("url")?;
         let method: Option<String> = opts.get("method")?;
         let headers: Option<LuaTable> = opts.get("headers")?;
         let body: Option<LuaValue> = opts.get("body")?;
+        let timeout_ms: Option<u64> = opts.get("timeout_ms")?;
         let method = method.unwrap_or_else(|| "GET".to_string());
         let method = reqwest::Method::from_bytes(method.to_uppercase().as_bytes())?;
-        let mut req = client().request(method, &url);
+        let mut req = CLIENT.request(method, &url);
+        if let Some(ms) = timeout_ms {
+            req = req.timeout(Duration::from_millis(ms));
+        }
         if let Some(headers) = headers {
             for pair in headers.pairs::<String, String>() {
                 let (k, v) = pair?;
@@ -128,7 +131,7 @@ impl LuaModule for HttpModule {
         module.set("post_form", lua.create_async_function(Self::lua_post_form)?)?;
         module.set("request", lua.create_async_function(Self::lua_request)?)?;
         module.set(
-            "form_data",
+            "multipart",
             lua.create_function(|_lua, _: ()| Ok(HttpFormDataUserData::new()))?,
         )?;
         lua.register_module("http", module)?;
@@ -159,7 +162,7 @@ impl HttpFormDataUserData {
             }
         }
         HttpResponse::from_response(
-            client()
+            CLIENT
                 .post(&url)
                 .multipart(multipart)
                 .send()
@@ -204,7 +207,18 @@ impl HttpResponse {
                 .or_default()
                 .push(String::from_utf8_lossy(v.as_bytes()).to_string());
         }
-        let text = response.text().await?;
+        let mut response = response;
+        let mut buf: Vec<u8> = Vec::new();
+        while let Some(chunk) = response.chunk().await? {
+            if buf.len() + chunk.len() > MAX_RESPONSE_BYTES {
+                return Err(anyhow::anyhow!(
+                    "response body exceeds the {} bytes limit",
+                    MAX_RESPONSE_BYTES
+                ));
+            }
+            buf.extend_from_slice(&chunk);
+        }
+        let text = String::from_utf8_lossy(&buf).to_string();
         Ok(Self {
             status_code,
             status_msg: status_msg.to_string(),

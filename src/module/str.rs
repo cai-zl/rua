@@ -53,12 +53,12 @@ impl LuaModule for StrModule {
 mod test {
     use mlua::prelude::*;
 
-    use crate::module::{LuaModule, str::StrModule};
+    use crate::module::str::StrModule;
+    use crate::module::testing;
 
     #[test]
     fn test() {
-        let lua: &'static Lua = Box::leak(Box::new(Lua::new()));
-        StrModule::registry(lua).unwrap();
+        let lua = testing::lua_with::<StrModule>();
         lua.load(
             r#"
         local str = require('str')

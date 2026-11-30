@@ -19,19 +19,20 @@ cargo run -- examples/task.lua
 | 模块 | 说明 |
 |---|---|
 | `cache` | 进程内 KV 缓存：get / set / del / has / keys / len / clear |
-| `task` | 任务调度：once / loop / delay 任务，支持参数、`repeat_run`、`:stop()` 取消 |
-| `runtime` | 定时执行 `schedule`、单次执行脚本/函数 `execute`、加载脚本为函数、等待 Ctrl+C |
+| `task` | 任务调度：once 用 `run`，loop / delay 用 `start`，支持参数、`repeat_run`、`:stop()` 取消、可选 handler 超时 |
+| `runtime` | 定时执行 `schedule`（返回句柄 `:stop()`，可选超时）、单次执行脚本/函数 `execute`、加载脚本为函数、后台错误钩子 `on_error`、等待 Ctrl+C（`wait_ctrl_c`） |
 | `command` | 外部进程：`exec`（等待并捕获输出）、`spawn`（后台执行） |
-| `file` | 文件读写删、目录操作、tar.gz / zip 解包（支持单文件提取与整体解压） |
+| `file` | 文件读写删、目录操作 |
+| `archive` | tar.gz / zip 读取解包：`read_tar_gz` / `read_zip`，单文件提取与整体解压 |
 | `http` | GET / POST(json/form) / multipart 表单 / 通用 request（自定义 method、headers、body）/ 流式下载 |
-| `mqtt` | rumqttc 客户端：init / connect / publish / close，消息经 ractor actor 分发 |
-| `mysql` | sqlx 连接池：query / execute，支持 `?` 参数绑定，防 SQL 注入 |
+| `mqtt` | rumqttc 客户端：init（可选 QoS）/ connect / publish / close，消息回调分发 |
+| `mysql` | sqlx 连接池：query / execute / transaction，支持 `?` 参数绑定，防 SQL 注入 |
 | `geo` | 地理计算：geodesic 距离、方位角、目的地坐标 |
 | `log` | 带本地时间戳的彩色日志：info / debug / warn / error |
 | `serde` | table ↔ JSON、table ↔ XML（`@key` 属性、`#text` 文本、数组为重复元素）：to_json / from_json / to_xml / from_xml |
 | `str` | split / trim 系列 / starts_with / ends_with |
 | `list` | Lua 列表（1 基索引）：push / pop / get / set / insert / remove / clear / to_table |
-| `util` | sleep / uuid / `timestamp_ms` / `now` 本地时间 / 环境变量 env / set_env / base64 编解码 / cwd |
+| `util` | sleep / uuid / `timestamp_ms` / `now` 本地时间 / 环境变量 get_env / set_env / base64 编解码 / cwd |
 | `ext` | 允许 Lua 侧注册自定义模块表：ext.register(name, tbl) |
 
 各模块完整用法见 [`examples/`](examples/)，每个模块一个可执行示例：
@@ -54,7 +55,7 @@ local t = task.new("loop", function(args)
     log.info("pull: " .. args.name)
     return true
 end, 1000)
-t:run({ name = "tom" })
+t:start({ name = "tom" })
 
 -- HTTP 请求
 local res = http.post_json("https://example.com/api", { name = "tom" })
@@ -62,6 +63,13 @@ if res.status_code == 200 then
     log.info(res.text)
 end
 ```
+## 运行语义
+
+- **并发模型**：单 Lua 虚拟机内协作式调度——mqtt 回调、定时任务、`schedule` 共享一个执行通道，一个 handler 里的长同步循环会阻塞其他 Lua 侧工作（Rust 侧 IO 不受影响）。`task.new` 第 4 参数、`runtime.schedule` 第 3 参数可设 handler 超时(ms)，超时中断本次执行。
+- **后台错误**：默认打印到 stdout；`runtime.on_error(function(source, err) ... end)` 可接管 task / schedule / mqtt / command 的后台失败。
+- **生命周期**：脚本结束（含报错）后自动断开 mqtt、关闭 mysql 连接池并中止后台任务；`runtime.wait_ctrl_c()` 用于等待退出信号。
+- **信任边界**：rua 完全信任所运行的脚本——`file` / `command` / `http` / `mysql` 等模块无沙箱，请勿运行不可信脚本。
+
 ## 新增模块
 
 1. 在 `src/module/` 下新建文件，实现 `LuaModule` trait：
@@ -70,7 +78,7 @@ end
 impl LuaModule for MyModule {
     const NAME: &'static str = "my"; // require 名称
     fn registry(lua: &'static Lua) -> anyhow::Result<()> {
-        // 注册模块表; 需要全局状态的模块在此自行 Box::leak
+        // 注册模块表; 需要状态的模块用 Arc<RwLock<..>> 持有并克隆进闭包 (见 cache.rs)
         Ok(())
     }
 }
@@ -79,6 +87,13 @@ impl LuaModule for MyModule {
 2. 在 `src/module/mod.rs` 添加 `mod` 声明，并把类型加入 `register_modules!` 列表。
 
 3. 在 `examples/` 添加用法示例。
+
+### 设计规范（强制）
+
+- **异步优先**：涉及 IO / 网络 / 锁 / sleep / 可能阻塞的函数一律 `create_async_function`；仅纯 CPU、确定瞬时的操作允许 `create_function`（`serde` / `str` / `geo` / `list` / `log` / 构造器 / `util.*`）。
+- **UserData 判定**：构造器返回、脚本会持续调用的"句柄"用 userdata + 方法（`task.new` / `list.new` / `http.form_data`）；无状态服务用模块表函数（`mqtt.init` / `file.*`）。
+- **后台任务**：所有 `tokio::spawn` 必须登记进 `RuntimeState`，被吞掉的失败必须走 `report_error`；持有资源的模块在 `on_shutdown` 注册清理。
+- 完整规则与判定表见 [AGENTS.md](AGENTS.md) 的 *Module Design Rules*。
 
 ## 开发
 

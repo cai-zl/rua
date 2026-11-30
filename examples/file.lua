@@ -34,24 +34,8 @@ end
 file.create_dir_all("bar/foo/d")
 file.remove_dir_all("bar")
 
--- 读取tar.gz文件
-local gz = file.read_tar_gz("examples/foo/foo.tar.gz1")
--- size = 2
-print("gz size: " .. gz:size())
-local gz_files = gz:files()
--- foo.txt
--- bar.txt
-for i, f in ipairs(gz_files) do
-    print("gz file: " .. f .. " content: " .. gz:read_string(f))
-    local new_file = "gz_" .. f
-    gz:save(f, "gz_" .. f)
-    if file.exists(new_file) then
-        file.remove_file(new_file)
-    end
-end
+-- tar.gz / zip 读写解包见 archive.lua
 
--- 读取zip文件, 将 read_tar_gz 改为 read_zip, 剩下的和gz一样使用
--- local zip = file.read_zip("")
 -- 追加写入
 file.append_string("foo.txt", "foo")
 -- 列出目录内容
@@ -63,6 +47,3 @@ file.copy("foo.txt", "foo2.txt")
 file.rename("foo2.txt", "foo3.txt")
 file.remove_file("foo.txt")
 file.remove_file("foo3.txt")
--- tar.gz/zip整体解压到目录
--- local gz = file.read_tar_gz("a.tar.gz")
--- gz:extract("./out")

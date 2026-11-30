@@ -24,6 +24,7 @@ macro_rules! register_modules {
     };
 }
 
+mod archive;
 mod cache;
 mod command;
 mod extension;
@@ -41,10 +42,10 @@ mod task;
 mod util;
 
 use self::{
-    cache::CacheModule, command::CommandModule, extension::ExtensionModule, file::FileModule,
-    geo::GeoModule, http::HttpModule, list::ListModule, log::LogModule, mqtt::MqttModule,
-    mysql::MySqlModule, runtime::RuntimeModule, serde::SerdeModule, str::StrModule,
-    task::TaskModule, util::UtilModule,
+    archive::ArchiveModule, cache::CacheModule, command::CommandModule, extension::ExtensionModule,
+    file::FileModule, geo::GeoModule, http::HttpModule, list::ListModule, log::LogModule,
+    mqtt::MqttModule, mysql::MySqlModule, runtime::RuntimeModule, serde::SerdeModule,
+    str::StrModule, task::TaskModule, util::UtilModule,
 };
 
 pub fn register_module(lua: &'static Lua) -> anyhow::Result<()> {
@@ -64,7 +65,22 @@ pub fn register_module(lua: &'static Lua) -> anyhow::Result<()> {
         CommandModule,
         GeoModule,
         FileModule,
+        ArchiveModule,
         HttpModule,
     );
     Ok(())
+}
+
+#[cfg(test)]
+pub(crate) mod testing {
+    use mlua::prelude::*;
+
+    use super::LuaModule;
+
+    /// 注册单个模块的独立 Lua 实例, 供模块单测使用
+    pub(crate) fn lua_with<T: LuaModule>() -> &'static Lua {
+        let lua: &'static Lua = Box::leak(Box::new(Lua::new()));
+        T::registry(lua).expect("module registry failed");
+        lua
+    }
 }

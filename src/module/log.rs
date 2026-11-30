@@ -1,6 +1,6 @@
+use chrono::Local;
 use colored::{ColoredString, Colorize};
 use mlua::prelude::*;
-use time::{OffsetDateTime, UtcOffset, format_description::well_known::Rfc3339};
 
 use crate::module::LuaModule;
 
@@ -8,11 +8,8 @@ pub struct LogModule;
 
 impl LogModule {
     fn print(level: ColoredString, msg: &str) {
-        let local_offset = UtcOffset::current_local_offset().unwrap_or(UtcOffset::UTC);
-        let now = OffsetDateTime::now_utc().to_offset(local_offset);
-        let ts = now
-            .format(&Rfc3339)
-            .unwrap_or_else(|_| now.unix_timestamp().to_string());
+        // chrono 每次调用读取本地时区, 多线程进程下可靠; time 库在 Linux 多线程会失败并静默退回 UTC
+        let ts = Local::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
         println!("[{} {}] {}", ts, level, msg);
     }
 
@@ -53,14 +50,13 @@ impl LuaModule for LogModule {
 
 #[cfg(test)]
 mod log_test {
-    use crate::module::LuaModule;
     use crate::module::log::LogModule;
+    use crate::module::testing;
     use mlua::Lua;
 
     #[test]
     fn test() {
-        let lua: &'static Lua = Box::leak(Box::new(Lua::new()));
-        LogModule::registry(lua).unwrap();
+        let lua = testing::lua_with::<LogModule>();
         lua.load(
             r#"
         local log = require('log')

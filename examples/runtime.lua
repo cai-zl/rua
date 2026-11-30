@@ -1,14 +1,14 @@
 local runtime = require("runtime")
 
--- 在单独的线程中定时执行脚本或函数
--- 1000ms执行一次函数
--- 返回值可用于停止定时任务
-local stop = runtime.schedule(function()
+-- 定时执行函数或脚本, 复用 task 的 loop 调度
+-- 1000ms执行一次函数, 第3个可选参数为超时(ms)
+-- 返回任务句柄, 用 :stop() 停止; chunk 返回 false 也会结束
+local handle = runtime.schedule(function()
     print("foo")
 end, 1000)
 
 -- 停止定时任务
--- stop()
+-- handle:stop()
 
 -- 1000ms执行一次脚本
 -- 注: 这里的脚本路径是相对于rua命令的
@@ -27,5 +27,10 @@ runtime.execute("./examples/context_script.lua")
 local f = runtime.load_func("./examples/context_script.lua")
 f()
 
+-- 注册后台错误钩子: task/schedule/mqtt/command 的后台失败会回调 handler(source, err)
+-- runtime.on_error(function(source, err)
+--     print("background error [" .. source .. "]: " .. err)
+-- end)
+
 -- 等待 ctrl+c 信号结束
-runtime.ctrl_c()
+runtime.wait_ctrl_c()

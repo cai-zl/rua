@@ -19,13 +19,14 @@ local res = http.request({
     url = "https://httpbin.org/headers",
     method = "GET",
     headers = { ["X-Token"] = "abc" },
+    -- timeout_ms = 5000, -- 单次请求超时(ms), 覆盖全局默认
 })
 print(res.headers["Content-Type"][1])
 local data = serde.from_json(res.text)
 print(data["headers"]["X-Token"])
 
 -- multipart表单
-local form = http.form_data()
+local form = http.multipart()
 form:text("field", "value")
 form:file("file", "./foo.txt")
 local res = form:send("https://httpbin.org/post")

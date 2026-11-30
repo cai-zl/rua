@@ -173,6 +173,14 @@ impl XmlElement {
                         parent.text = Some(text);
                     }
                 }
+                quick_xml::events::Event::CData(e) => {
+                    let text = String::from_utf8_lossy(&e).to_string();
+                    if !text.trim().is_empty()
+                        && let Some(parent) = stack.last_mut()
+                    {
+                        parent.text = Some(text);
+                    }
+                }
                 quick_xml::events::Event::Eof => break,
                 _ => {}
             }
@@ -196,14 +204,14 @@ impl XmlElement {
             table.set("#text", text.clone())?;
         }
 
-        // Group children by name and handle duplicates as arrays
-        let mut grouped_children: std::collections::HashMap<String, Vec<&XmlElement>> =
-            std::collections::HashMap::new();
+        // Group children by name, preserving first-appearance order
+        // (Lua 表的键遍历顺序本无保证, 按插入顺序是最接近可复现的选择)
+        let mut grouped_children: Vec<(String, Vec<&XmlElement>)> = Vec::new();
         for child in &element.children {
-            grouped_children
-                .entry(child.name.clone())
-                .or_default()
-                .push(child);
+            match grouped_children.iter_mut().find(|(n, _)| *n == child.name) {
+                Some((_, group)) => group.push(child),
+                None => grouped_children.push((child.name.clone(), vec![child])),
+            }
         }
 
         // Add children to table
@@ -230,12 +238,12 @@ mod test {
 
     use mlua::prelude::*;
 
-    use crate::module::{LuaModule, serde::SerdeModule};
+    use crate::module::serde::SerdeModule;
+    use crate::module::testing;
 
     #[test]
     fn xml_test() -> anyhow::Result<()> {
-        let lua: &'static Lua = Box::leak(Box::new(Lua::new()));
-        SerdeModule::registry(lua)?;
+        let lua = testing::lua_with::<SerdeModule>();
         lua.load(
             r#"
         local serde = require('serde')
@@ -254,6 +262,8 @@ mod test {
         assert(xml:find('<nested><city>gz</city></nested>', 1, true) ~= nil, xml)
         local arr = serde.to_xml('i', {1, 2, 3})
         assert(arr == '<i>1</i><i>2</i><i>3</i>', arr)
+        local c = serde.from_xml('<doc><![CDATA[<raw>&data]]></doc>')
+        assert(c['#text'] == '<raw>&data', tostring(c['#text']))
         "#,
         )
         .exec()?;

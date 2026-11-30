@@ -120,12 +120,12 @@ impl LuaModule for ListModule {
 mod list_test {
     use mlua::Lua;
 
-    use crate::module::{LuaModule, list::ListModule};
+    use crate::module::list::ListModule;
+    use crate::module::testing;
 
     #[test]
     fn test() {
-        let lua: &'static Lua = Box::leak(Box::new(Lua::new()));
-        ListModule::registry(lua).unwrap();
+        let lua = testing::lua_with::<ListModule>();
         lua.load(
             r#"
             local list = require('list')

@@ -2,6 +2,9 @@ local mqtt = require("mqtt")
 local runtime = require("runtime")
 local util = require("util")
 
+-- 注意: payload 按 UTF-8 文本处理, 非 UTF-8 字节会被替换为 U+FFFD
+-- mqtt.init 第6个可选参数为 QoS: 0=至多一次 1=至少一次 2=恰好一次 (默认 0)
+-- mqtt.init("test", "172.16.63.166", 31927, "admin", "admin@gdu", 1)
 mqtt.init("test", "172.16.63.166", 31927, "admin", "admin@gdu")
 mqtt.connect({ "foo", "bar" }, function(topic, payload)
     print(topic .. " -> " .. payload)

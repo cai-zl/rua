@@ -2,8 +2,8 @@ use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
+use chrono::{Local, Utc};
 use mlua::prelude::*;
-use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::module::LuaModule;
@@ -21,28 +21,22 @@ impl UtilModule {
     }
 
     fn timestamp_ms(_: &Lua, _: ()) -> LuaResult<i64> {
-        let now = OffsetDateTime::now_utc();
-        let timestamp = now.unix_timestamp() * 1000 + now.millisecond() as i64;
-        Ok(timestamp)
+        let now = Utc::now();
+        Ok(now.timestamp() * 1000 + now.timestamp_subsec_millis() as i64)
     }
 
     fn now(_: &Lua, _: ()) -> LuaResult<String> {
-        let local_offset = time::UtcOffset::current_local_offset().unwrap_or(time::UtcOffset::UTC);
-        let now = OffsetDateTime::now_utc().to_offset(local_offset);
-        let fmt = time::format_description::parse("[year]-[month]-[day] [hour]:[minute]:[second]")
-            .map_err(|e| LuaError::RuntimeError(e.to_string()))?;
-        now.format(&fmt)
-            .map_err(|e| LuaError::RuntimeError(e.to_string()))
+        // chrono 每次调用读取本地时区, 多线程进程下可靠; time 库在 Linux 多线程会失败并静默退回 UTC
+        Ok(Local::now().format("%Y-%m-%d %H:%M:%S").to_string())
     }
 
-    fn env(_: &Lua, name: String) -> LuaResult<Option<String>> {
+    fn get_env(_: &Lua, name: String) -> LuaResult<Option<String>> {
         Ok(std::env::var(&name).ok())
     }
 
     fn set_env(_: &Lua, (name, value): (String, String)) -> LuaResult<()> {
-        // SAFETY: only invoked by an explicit Lua `util.set_env` call. The
-        // process does not concurrently read the environment elsewhere; env
-        // writes are expected to happen before spawning child processes.
+        // shortcut: std::env::set_var 与并发 getenv 在多线程进程(Linux)下是 UB;
+        // 仅限启动早期或确定无并发读取时使用, 更安全的做法是进程启动时注入变量
         unsafe { std::env::set_var(&name, &value) };
         Ok(())
     }
@@ -72,7 +66,7 @@ impl LuaModule for UtilModule {
         module.set("uuid", lua.create_function(Self::uuid)?)?;
         module.set("timestamp_ms", lua.create_function(Self::timestamp_ms)?)?;
         module.set("now", lua.create_function(Self::now)?)?;
-        module.set("env", lua.create_function(Self::env)?)?;
+        module.set("get_env", lua.create_function(Self::get_env)?)?;
         module.set("set_env", lua.create_function(Self::set_env)?)?;
         module.set("base64_encode", lua.create_function(Self::base64_encode)?)?;
         module.set("base64_decode", lua.create_function(Self::base64_decode)?)?;
@@ -86,12 +80,12 @@ impl LuaModule for UtilModule {
 mod test {
     use mlua::prelude::*;
 
-    use crate::module::{LuaModule, util::UtilModule};
+    use crate::module::util::UtilModule;
+    use crate::module::testing;
 
     #[test]
     fn test() {
-        let lua: &'static Lua = Box::leak(Box::new(Lua::new()));
-        UtilModule::registry(lua).unwrap();
+        let lua = testing::lua_with::<UtilModule>();
         lua.load(
             r#"
         local util = require('util')
@@ -99,8 +93,8 @@ mod test {
         assert(util.timestamp_ms() > 0)
         assert(#util.now() == 19)
         util.set_env('RUA_TEST_VAR', 'hello')
-        assert(util.env('RUA_TEST_VAR') == 'hello')
-        assert(util.env('RUA_TEST_NOPE') == nil)
+        assert(util.get_env('RUA_TEST_VAR') == 'hello')
+        assert(util.get_env('RUA_TEST_NOPE') == nil)
         assert(util.base64_encode('hello') == 'aGVsbG8=')
         assert(util.base64_decode('aGVsbG8=') == 'hello')
         assert(type(util.cwd()) == 'string')
