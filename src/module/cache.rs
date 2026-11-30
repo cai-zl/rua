@@ -4,15 +4,22 @@ use mlua::prelude::*;
 use tokio::sync::RwLock;
 
 use crate::module::LuaModule;
+use crate::module::redis::{self, RedisState};
+
+pub enum Backend {
+    Local(LuaTable),
+    /// 共享 redis 模块的状态; connect/close 都由 redis 模块管, cache 不自建连接
+    Redis(RedisState),
+}
 
 pub struct CacheModule {
-    inner: Arc<RwLock<LuaTable>>,
+    inner: Arc<RwLock<Backend>>,
 }
 
 impl CacheModule {
     pub fn new(lua: &'static Lua) -> Self {
         CacheModule {
-            inner: Arc::new(RwLock::new(lua.create_table().unwrap())),
+            inner: Arc::new(RwLock::new(Backend::Local(lua.create_table().unwrap()))),
         }
     }
 
@@ -40,14 +47,40 @@ impl LuaModule for CacheModule {
     fn registry(lua: &'static Lua) -> anyhow::Result<()> {
         let module = Arc::new(CacheModule::new(lua));
         let api = lua.create_table()?;
+        // use(redis): 把底层换成 redis 模块的共享连接 (必须已 connect); 绑定后永不回退本地
+        let m = module.clone();
+        api.set(
+            "use",
+            lua.create_async_function(move |lua, module: LuaTable| {
+                let m = m.clone();
+                async move {
+                    redis::expect_module(&lua, &module)?;
+                    let state = redis::state(&lua)?;
+                    // 未连接就拒绝: 用 redis 时连接缺失一律报错, 绝不回退本地
+                    if state.read().await.is_none() {
+                        return Err(LuaError::RuntimeError("redis not connected".to_string()));
+                    }
+                    // 切换存储: 原本地条目不再可见 (不迁移)
+                    *m.inner.write().await = Backend::Redis(state);
+                    Ok(())
+                }
+            })?,
+        )?;
         let m = module.clone();
         api.set(
             "get",
-            lua.create_async_function(move |_lua, k: String| {
+            lua.create_async_function(move |lua, k: String| {
                 let m = m.clone();
                 async move {
-                    let cache = m.inner.write().await;
-                    Self::get_entry(&cache, &k)
+                    let mut guard = m.inner.write().await;
+                    match &mut *guard {
+                        Backend::Local(cache) => Self::get_entry(cache, &k),
+                        Backend::Redis(c) => {
+                            let c = redis::conn(c).await?;
+                            drop(guard);
+                            c.get(&lua, &k).await
+                        }
+                    }
                 }
             })?,
         )?;
@@ -58,18 +91,24 @@ impl LuaModule for CacheModule {
                 move |lua, (k, v, ttl_ms): (String, LuaValue, Option<u64>)| {
                     let m = m.clone();
                     async move {
-                        if ttl_ms == Some(0) {
-                            return Err(LuaError::RuntimeError(
-                                "ttl must be greater than 0".to_string(),
-                            ));
+                        redis::check_ttl(ttl_ms)?;
+                        let mut guard = m.inner.write().await;
+                        match &mut *guard {
+                            Backend::Local(cache) => {
+                                // 条目包装为 { v = 值, exp = 过期毫秒时间戳 }, exp 仅在设置 TTL 时写入
+                                let entry = lua.create_table()?;
+                                entry.set("v", v)?;
+                                if let Some(t) = ttl_ms {
+                                    entry.set("exp", Self::now_ms() + t as i64)?;
+                                }
+                                cache.set(k, entry)
+                            }
+                            Backend::Redis(c) => {
+                                let c = redis::conn(c).await?;
+                                drop(guard);
+                                c.set(&k, v, ttl_ms).await
+                            }
                         }
-                        // 条目包装为 { v = 值, exp = 过期毫秒时间戳 }, exp 仅在设置 TTL 时写入
-                        let entry = lua.create_table()?;
-                        entry.set("v", v)?;
-                        if let Some(t) = ttl_ms {
-                            entry.set("exp", Self::now_ms() + t as i64)?;
-                        }
-                        m.inner.write().await.set(k, entry)
                     }
                 },
             )?,
@@ -79,7 +118,17 @@ impl LuaModule for CacheModule {
             "del",
             lua.create_async_function(move |_lua, k: String| {
                 let m = m.clone();
-                async move { m.inner.write().await.set(k, LuaNil) }
+                async move {
+                    let mut guard = m.inner.write().await;
+                    match &mut *guard {
+                        Backend::Local(cache) => cache.set(k, LuaNil),
+                        Backend::Redis(c) => {
+                            let c = redis::conn(c).await?;
+                            drop(guard);
+                            c.del(&k).await
+                        }
+                    }
+                }
             })?,
         )?;
         let m = module.clone();
@@ -88,8 +137,15 @@ impl LuaModule for CacheModule {
             lua.create_async_function(move |_lua, k: String| {
                 let m = m.clone();
                 async move {
-                    let cache = m.inner.write().await;
-                    Ok(Self::get_entry(&cache, &k)?.is_some())
+                    let mut guard = m.inner.write().await;
+                    match &mut *guard {
+                        Backend::Local(cache) => Ok(Self::get_entry(cache, &k)?.is_some()),
+                        Backend::Redis(c) => {
+                            let c = redis::conn(c).await?;
+                            drop(guard);
+                            c.has(&k).await
+                        }
+                    }
                 }
             })?,
         )?;
@@ -99,19 +155,28 @@ impl LuaModule for CacheModule {
             lua.create_async_function(move |lua, _: ()| {
                 let m = m.clone();
                 async move {
-                    let cache = m.inner.write().await;
-                    let mut keys = vec![];
-                    for pair in cache.pairs::<String, LuaTable>() {
-                        let (k, _) = pair?;
-                        if Self::get_entry(&cache, &k)?.is_some() {
-                            keys.push(k);
+                    let mut guard = m.inner.write().await;
+                    match &mut *guard {
+                        Backend::Local(cache) => {
+                            let mut keys = vec![];
+                            for pair in cache.pairs::<String, LuaTable>() {
+                                let (k, _) = pair?;
+                                if Self::get_entry(cache, &k)?.is_some() {
+                                    keys.push(k);
+                                }
+                            }
+                            let result = lua.create_table()?;
+                            for (i, k) in keys.into_iter().enumerate() {
+                                result.set(i + 1, k)?;
+                            }
+                            Ok(result)
+                        }
+                        Backend::Redis(c) => {
+                            let c = redis::conn(c).await?;
+                            drop(guard);
+                            c.keys(&lua).await
                         }
                     }
-                    let result = lua.create_table()?;
-                    for (i, k) in keys.into_iter().enumerate() {
-                        result.set(i + 1, k)?;
-                    }
-                    Ok(result)
                 }
             })?,
         )?;
@@ -121,15 +186,24 @@ impl LuaModule for CacheModule {
             lua.create_async_function(move |_lua, _: ()| {
                 let m = m.clone();
                 async move {
-                    let cache = m.inner.write().await;
-                    let mut n = 0;
-                    for pair in cache.pairs::<String, LuaTable>() {
-                        let (k, _) = pair?;
-                        if Self::get_entry(&cache, &k)?.is_some() {
-                            n += 1;
+                    let mut guard = m.inner.write().await;
+                    match &mut *guard {
+                        Backend::Local(cache) => {
+                            let mut n = 0;
+                            for pair in cache.pairs::<String, LuaTable>() {
+                                let (k, _) = pair?;
+                                if Self::get_entry(cache, &k)?.is_some() {
+                                    n += 1;
+                                }
+                            }
+                            Ok(n)
+                        }
+                        Backend::Redis(c) => {
+                            let c = redis::conn(c).await?;
+                            drop(guard);
+                            c.len().await
                         }
                     }
-                    Ok(n)
                 }
             })?,
         )?;
@@ -139,9 +213,18 @@ impl LuaModule for CacheModule {
             lua.create_async_function(move |lua, _: ()| {
                 let m = m.clone();
                 async move {
-                    let mut cache = m.inner.write().await;
-                    *cache = lua.create_table()?;
-                    Ok(())
+                    let mut guard = m.inner.write().await;
+                    match &mut *guard {
+                        Backend::Local(cache) => {
+                            *cache = lua.create_table()?;
+                            Ok(())
+                        }
+                        Backend::Redis(c) => {
+                            let c = redis::conn(c).await?;
+                            drop(guard);
+                            c.clear().await
+                        }
+                    }
                 }
             })?,
         )?;
@@ -153,7 +236,9 @@ impl LuaModule for CacheModule {
 #[cfg(test)]
 mod test {
 
+    use crate::module::LuaModule;
     use crate::module::cache::CacheModule;
+    use crate::module::redis::RedisModule;
     use crate::module::testing;
 
     #[test]
@@ -200,5 +285,33 @@ mod test {
             .await
             .unwrap_err();
         assert!(err.to_string().contains("ttl must be greater than 0"));
+    }
+
+    #[tokio::test]
+    async fn use_requires_connected_redis() {
+        let lua = testing::lua_with::<CacheModule>();
+        RedisModule::registry(lua).unwrap();
+        lua.load("local c = require('cache') c.set('a', 1)")
+            .exec_async()
+            .await
+            .unwrap();
+        // 传错对象被拒
+        let err = lua
+            .load("require('cache').use({})")
+            .exec_async()
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("expects the redis module"));
+        // redis 未连接: 绑定直接报错, 不切换; cache 仍是本地, a 还在
+        let err = lua
+            .load("return require('cache').use(require('redis'))")
+            .exec_async()
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("redis not connected"));
+        lua.load("assert(require('cache').get('a') == 1)")
+            .exec_async()
+            .await
+            .unwrap();
     }
 }

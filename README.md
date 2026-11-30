@@ -27,7 +27,7 @@ rua run             # 执行任务（无任务名执行 default）；rua ls 列�
 
 | 模块 | 说明 |
 |---|---|
-| `cache` | 进程内 KV 缓存：get / set / del / has / keys / len / clear；set 支持可选 TTL（过期惰性删除） |
+| `cache` | 进程内 KV 缓存：get / set / del / has / keys / len / clear；set 支持可选 TTL（过期惰性删除）。**推荐优先使用**；需要跨进程共享/持久化时 `cache.use(redis)` 切到 redis，调用点不改 |
 | `task` | 任务调度：once 用 `run`，loop / delay / cron 用 `start`，支持参数、`repeat_run`、`:stop()` 取消、可选 handler 超时；cron 任务支持表达式（5/6 段，按本地时间）；间隔从上次运行结束起算，handler 慢于间隔也不会背靠背连发 |
 | `rt` | 定时执行 `schedule`（返回句柄 `:stop()`，可选超时）、单次执行脚本/函数 `execute`、加载脚本为函数、后台错误钩子 `on_error`、等待 Ctrl+C（`wait_ctrl_c`）、并发执行 `spawn`（后台执行函数，句柄 `:wait` / `:stop`）、退出前钩子 `on_shutdown`、优雅退出 `exit`（可带退出码） |
 | `cmd` | 外部进程：`exec`（等待并捕获输出）、`run`（等待并实时透传输出）、`output`（返回 code / stdout / stderr，非零不报错）、`spawn`（后台执行，返回句柄 `pid / wait / kill / exit_code`）；`cmd.new(prog)` 构造器：`arg / args / cwd / env` + `exec / run / spawn / output` |
@@ -36,6 +36,7 @@ rua run             # 执行任务（无任务名执行 default）；rua ls 列�
 | `http` | GET（query 参数）/ POST(json/form) / multipart 表单 / 通用 request（自定义 method、query、headers、body）/ 流式下载；响应 `text`（UTF-8）与 `bytes`（二进制安全）；`serve` 内嵌 HTTP 服务器（接收 webhook） |
 | `mqtt` | rumqttc 客户端：init（可选 QoS / TLS）/ connect / publish（qos / retain 选项）/ subscribe / unsubscribe / close，消息回调分发，断线自动重连（重连后按当前订阅集重新订阅） |
 | `mysql` | sqlx 连接池：query / execute / insert（返回 last_insert_id）/ transaction，支持 `?` 参数绑定，防 SQL 注入 |
+| `redis` | redis 客户端：与 `cache` 同名同参的 get / set / del / has / keys / len / clear（值为 JSON 编码，table 也可存），connect(url, prefix?) / close，断线自动重连；可单独使用，也可作为 `cache` 的后端（`cache.use(redis)`，需已连接；未连接/断线时报错，不回退本地） |
 | `geo` | 地理计算：geodesic 距离、方位角、目的地坐标 |
 | `log` | 带本地时间戳的彩色日志：trace / debug / info / warn / error，任意个数、类型参数（table 输出 JSON）；`set_level` / `get_level` 级别过滤；`set_file` 同时追加到文件；`set_time_format` 时间格式（默认 `yyyy-MM-dd HH:mm:ss`）；`log.new(name)` 带前缀、可独立设级别的 logger |
 | `serde` | table ↔ JSON / XML / TOML / YAML（XML：`@key` 属性、`#text` 文本、数组为重复元素）：to_json / from_json / to_xml / from_xml / to_toml / from_toml / to_yaml / from_yaml；`null` 为 JSON null 标记值（不等于 nil） |
@@ -52,7 +53,7 @@ rua run             # 执行任务（无任务名执行 default）；rua ls 列�
 cargo run -- examples/cache.lua
 ```
 
-> mqtt / mysql 示例需要对应的在线服务。
+> mqtt / mysql / redis 示例需要对应的在线服务。
 
 ## 使用示例
 

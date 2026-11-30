@@ -1,5 +1,10 @@
 local cache = require("cache")
 
+-- cache 为推荐优先使用的 KV (进程内, 无需服务); 需要跨进程共享时无缝切到 redis (复用 redis 模块的同一实例): 绑定后以下 cache.* 调用一行不改, 全部走 redis (值 JSON 存取, table 也能存; 原本地条目不再可见)
+-- local redis = require("redis")
+-- redis.connect("redis://127.0.0.1:6379/0")  -- 第2个可选参数为 key 前缀 (默认 "rua:"), cache 与 redis 共用这一命名空间
+-- cache.use(redis)
+
 -- 设置缓存
 cache.set("foo", 1)
 cache.set("bar", "hello")

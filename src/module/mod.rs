@@ -26,6 +26,7 @@ mod log;
 mod mqtt;
 mod mysql;
 pub(crate) mod project;
+mod redis;
 mod rt;
 mod serde;
 mod str;
@@ -35,8 +36,8 @@ mod util;
 use self::{
     archive::ArchiveModule, cache::CacheModule, chan::ChanModule, cmd::CmdModule, ext::ExtModule,
     file::FileModule, geo::GeoModule, http::HttpModule, list::ListModule, log::LogModule,
-    mqtt::MqttModule, mysql::MySqlModule, project::ProjectModule, rt::RtModule, serde::SerdeModule,
-    str::StrModule, task::TaskModule, util::UtilModule,
+    mqtt::MqttModule, mysql::MySqlModule, project::ProjectModule, redis::RedisModule, rt::RtModule,
+    serde::SerdeModule, str::StrModule, task::TaskModule, util::UtilModule,
 };
 
 /// 内置模块表 (唯一来源): rua lua 全量注册, 项目模式按 project.dep 声明按名注册
@@ -44,6 +45,7 @@ pub(crate) const BUILTIN: &[(&str, fn(&'static Lua) -> anyhow::Result<()>)] = &[
     (CacheModule::NAME, CacheModule::registry),
     (MqttModule::NAME, MqttModule::registry),
     (MySqlModule::NAME, MySqlModule::registry),
+    (RedisModule::NAME, RedisModule::registry),
     (SerdeModule::NAME, SerdeModule::registry),
     (UtilModule::NAME, UtilModule::registry),
     (LogModule::NAME, LogModule::registry),

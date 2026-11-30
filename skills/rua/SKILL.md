@@ -2,8 +2,8 @@
 name: rua
 description: >
   Building and running scripted projects with the `rua` runtime — a single
-  self-contained Lua 5.4 binary with 18 built-in modules (file/archive, http,
-  mysql, mqtt, task scheduling incl. cron, json/xml/toml/yaml, channels, an
+  self-contained Lua 5.4 binary with 19 built-in modules (file/archive, http,
+  mysql, redis, mqtt, task scheduling incl. cron, json/xml/toml/yaml, channels, an
   embedded http server, ...) plus cargo-style project
   tasks (`rua new/run/add/ls`, manifest `rua.lua`). Nothing else to install:
   write .lua files and run them with the binary. Use when developing an
@@ -106,6 +106,7 @@ rua run                # project default task (cwd anywhere inside the project)
 - **once tasks `:run()`, loop/delay/cron tasks `:start()`**; `:repeat_run(n)` is
   delay-only; `:stop()` cancels.
 - **Deletion verbs**: KV `cache.del`; filesystem/list `remove*`.
+- **KV: reach for `cache` first** — process-local, no service needed. Keep those calls and switch an existing script to redis with `cache.use(redis)` (needs a connected `redis`); `require("redis")` also works standalone (same 7 functions, JSON values).
 - **Env pairs** `util.get_env` / `util.set_env`; exit-wait is
   `rt.wait_ctrl_c()`, exit-with-code is `rt.exit(code)`.
 - **`len` means count** everywhere (cache/list `len`, archive `:len` — entry
@@ -140,10 +141,11 @@ h:wait(timeout_ms?)                     -- exit code (never raises on exit code)
 h:exit_code()                           -- nil while running
 h:kill()                                -- no-op if already exited
 
-local cache = require("cache")
+local cache = require("cache")        -- preferred KV: process-local, no service
 cache.set(k, v, ttl_ms?)         -- v may be any Lua value incl. tables; ttl_ms optional
 cache.get(k)            -- value or nil (expired entries read as absent)
 cache.del(k) cache.has(k) cache.keys() cache.len() cache.clear()   -- keys/len skip expired entries
+cache.use(redis)                 -- swap cache's backend to the redis module's connection (must be connected; errors, never falls back to local)
 
 local task = require("task")
 local t = task.new("once"|"loop"|"delay"|"cron", handler, interval_or_cron, timeout_ms?)
@@ -211,6 +213,16 @@ mysql.transaction(function(conn)         -- exclusive conn; false rolls back
     conn.query(sql, ...params) conn.execute(sql, ...params) conn.insert(sql, ...params)
     return true                          -- commit; false -> rollback; error -> rollback+raise
 end)
+
+local redis = require("redis")            -- optional: standalone, or backs cache via cache.use(redis)
+redis.connect(url, prefix?)               -- redis://[:pass@]host:6379/db; prefix defaults "rua:"
+redis.get(k) redis.set(k, v, ttl_ms?) redis.del(k) redis.has(k) redis.keys() redis.len() redis.clear()
+redis.close()                             -- values are JSON (tables OK, functions/userdata raise);
+                                          -- keys/len/clear stay inside prefix; ops before connect raise
+                                          -- "redis not connected"; a dropped connection raises and
+                                          -- reconnects in the background (next calls wait for it)
+cache.use(redis)                          -- cache.* now share this exact connection + prefix;
+                                          -- never falls back to local cache, errors propagate
 
 local serde = require("serde")
 serde.to_json(t) serde.from_json(s)      -- JSON null <-> serde.null (userdata, ~= nil)
