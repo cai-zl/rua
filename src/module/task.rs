@@ -1,7 +1,9 @@
+use std::sync::Arc;
 use std::time::Duration;
 
 use mlua::prelude::*;
 
+use crate::core::state::RuntimeState;
 use crate::module::LuaModule;
 
 pub enum TaskType {
@@ -42,28 +44,49 @@ pub struct TaskModule {
     r#type: TaskType,
     handler: LuaFunction,
     interval: Option<u64>,
+    /// handler 单次执行超时(ms); 仅对后台执行的 loop/delay 生效, 超时中断并上报 runtime.on_error
+    timeout_ms: Option<u64>,
     abort: Option<tokio::task::AbortHandle>,
 }
 
 impl TaskModule {
     fn new(
         _lua: &Lua,
-        (r#type, handler, interval): (TaskType, LuaFunction, Option<u64>),
+        (r#type, handler, interval, timeout_ms): (TaskType, LuaFunction, Option<u64>, Option<u64>),
     ) -> LuaResult<Self> {
         Ok(Self {
             r#type,
             handler,
             interval,
+            timeout_ms,
             abort: None,
         })
     }
 
     /// Runs the handler once; returns false when the caller should stop looping.
-    async fn tick(handler: &LuaFunction, args: Option<LuaTable>) -> bool {
-        match handler.call_async::<Option<bool>>(args).await {
+    async fn tick(
+        state: &RuntimeState,
+        handler: &LuaFunction,
+        timeout_ms: Option<u64>,
+        args: Option<LuaTable>,
+    ) -> bool {
+        let call = handler.call_async::<Option<bool>>(args);
+        let result = match timeout_ms {
+            Some(ms) => match tokio::time::timeout(Duration::from_millis(ms), call).await {
+                Ok(r) => r,
+                Err(_) => {
+                    state
+                        .report_error("task timeout", &format!("handler exceeded {ms}ms"))
+                        .await;
+                    return true;
+                }
+            },
+            None => call.await,
+        };
+        match result {
             Ok(v) => v.unwrap_or(true),
             Err(e) => {
-                println!("task run error: {}", e);
+                state.report_error("task", &format!("{e}")).await;
                 true
             }
         }
@@ -71,14 +94,17 @@ impl TaskModule {
 
     /// Spawns the loop/delay task; `delay_first` sleeps one interval before the first run.
     fn spawn_task(
+        state: &Arc<RuntimeState>,
         handler: LuaFunction,
         interval: u64,
         delay_first: bool,
         times: Option<u16>,
+        timeout_ms: Option<u64>,
         args: Option<LuaTable>,
     ) -> tokio::task::AbortHandle {
         let d = Duration::from_millis(interval);
-        tokio::spawn(async move {
+        let task_state = state.clone();
+        let handle = tokio::spawn(async move {
             if delay_first {
                 tokio::time::sleep(d).await;
             }
@@ -86,97 +112,146 @@ impl TaskModule {
             match times {
                 None => loop {
                     ticker.tick().await;
-                    if !Self::tick(&handler, args.clone()).await {
+                    if !Self::tick(&task_state, &handler, timeout_ms, args.clone()).await {
                         break;
                     }
                 },
                 Some(n) => {
                     for _ in 0..n {
                         ticker.tick().await;
-                        if !Self::tick(&handler, args.clone()).await {
+                        if !Self::tick(&task_state, &handler, timeout_ms, args.clone()).await {
                             break;
                         }
                     }
                 }
             }
-        })
-        .abort_handle()
+        });
+        state.track_auto(handle.abort_handle());
+        handle.abort_handle()
+    }
+
+    /// 换掉旧的 AbortHandle 并中止旧循环, 避免重复 run()/repeat_run() 产生无法 stop 的孤儿任务
+    fn replace_abort(&mut self, handle: tokio::task::AbortHandle) {
+        if let Some(prev) = self.abort.replace(handle) {
+            prev.abort();
+        }
+    }
+
+    /// once 任务立即执行一次
+    async fn run_once(&mut self, args: Option<LuaTable>) -> LuaResult<()> {
+        match self.r#type {
+            TaskType::Once => {
+                self.handler.call_async::<Option<bool>>(args).await?;
+                Ok(())
+            }
+            _ => Err(mlua::Error::RuntimeError(
+                "run is only for once tasks, use start() for loop/delay tasks".to_string(),
+            )),
+        }
+    }
+
+    /// loop/delay 任务启动后台调度
+    pub(crate) fn start(&mut self, state: &Arc<RuntimeState>, args: Option<LuaTable>) -> LuaResult<()> {
+        let interval = self.interval.unwrap_or(0);
+        if interval == 0 {
+            return Err(mlua::Error::RuntimeError(
+                "task interval cannot be empty".to_string(),
+            ));
+        }
+        let handle = match self.r#type {
+            TaskType::Loop => Self::spawn_task(
+                state,
+                self.handler.clone(),
+                interval,
+                false,
+                None,
+                self.timeout_ms,
+                args,
+            ),
+            TaskType::Delay => Self::spawn_task(
+                state,
+                self.handler.clone(),
+                interval,
+                true,
+                Some(1),
+                self.timeout_ms,
+                args,
+            ),
+            TaskType::Once => {
+                return Err(mlua::Error::RuntimeError(
+                    "start is only for loop/delay tasks, use run() for once tasks".to_string(),
+                ));
+            }
+        };
+        self.replace_abort(handle);
+        Ok(())
+    }
+
+    /// delay 专属: 延时间隔执行 n 次
+    fn repeat_run(
+        &mut self,
+        state: &Arc<RuntimeState>,
+        count: u16,
+        args: Option<LuaTable>,
+    ) -> LuaResult<()> {
+        match self.r#type {
+            TaskType::Delay => {}
+            _ => {
+                return Err(mlua::Error::RuntimeError(
+                    "repeat only delay task are supported".to_string(),
+                ));
+            }
+        }
+        if count == 0 {
+            return Ok(());
+        }
+        let interval = self.interval.unwrap_or(0);
+        if interval == 0 {
+            return Err(mlua::Error::RuntimeError(
+                "task interval cannot be empty".to_string(),
+            ));
+        }
+        let handle = Self::spawn_task(
+            state,
+            self.handler.clone(),
+            interval,
+            true,
+            Some(count),
+            self.timeout_ms,
+            args,
+        );
+        self.replace_abort(handle);
+        Ok(())
+    }
+
+    /// runtime.schedule 复用: 构造 loop 任务 (未启动)
+    pub(crate) fn new_loop(handler: LuaFunction, interval: u64, timeout_ms: Option<u64>) -> Self {
+        Self {
+            r#type: TaskType::Loop,
+            handler,
+            interval: Some(interval),
+            timeout_ms,
+            abort: None,
+        }
     }
 }
 
 impl LuaUserData for TaskModule {
     fn add_methods<M: mlua::UserDataMethods<Self>>(methods: &mut M) {
         methods.add_async_method_mut("run", async |_lua, mut this, args: Option<LuaTable>| {
-            match this.r#type {
-                TaskType::Once => {
-                    this.handler.call_async::<Option<bool>>(args).await?;
-                }
-                TaskType::Loop => {
-                    let interval = this.interval.unwrap_or(0);
-                    if interval == 0 {
-                        return Err(mlua::Error::RuntimeError(
-                            "loop task interval cannot be empty".to_string(),
-                        ));
-                    }
-                    this.abort = Some(Self::spawn_task(
-                        this.handler.clone(),
-                        interval,
-                        false,
-                        None,
-                        args,
-                    ));
-                }
-                TaskType::Delay => {
-                    let interval = this.interval.unwrap_or(0);
-                    if interval == 0 {
-                        return Err(mlua::Error::RuntimeError(
-                            "delay task interval cannot be empty".to_string(),
-                        ));
-                    }
-                    this.abort = Some(Self::spawn_task(
-                        this.handler.clone(),
-                        interval,
-                        true,
-                        Some(1),
-                        args,
-                    ));
-                }
-            };
-            Ok(())
+            this.run_once(args).await
         });
-
+        methods.add_async_method_mut("start", async |lua, mut this, args: Option<LuaTable>| {
+            let state = RuntimeState::get(&lua);
+            this.start(&state, args)
+        });
         methods.add_async_method_mut(
             "repeat_run",
-            async |_lua, mut this, (count, args): (u16, Option<LuaTable>)| {
-                match this.r#type {
-                    TaskType::Delay => {
-                        if count == 0 {
-                            return Ok(());
-                        }
-                        let interval = this.interval.unwrap_or(0);
-                        if interval == 0 {
-                            return Err(mlua::Error::RuntimeError(
-                                "delay task interval cannot be empty".to_string(),
-                            ));
-                        }
-                        this.abort = Some(Self::spawn_task(
-                            this.handler.clone(),
-                            interval,
-                            true,
-                            Some(count),
-                            args,
-                        ));
-                    }
-                    _ => {
-                        return Err(mlua::Error::RuntimeError(
-                            "repeat only delay task are supported".to_string(),
-                        ));
-                    }
-                }
-                Ok(())
+            async |lua, mut this, (count, args): (u16, Option<LuaTable>)| {
+                let state = RuntimeState::get(&lua);
+                this.repeat_run(&state, count, args)
             },
         );
-
         methods.add_method_mut("stop", |_lua, this, _: ()| {
             if let Some(handle) = this.abort.take() {
                 handle.abort();
@@ -204,7 +279,10 @@ mod task_test {
 
     use mlua::prelude::*;
 
-    use crate::module::{LuaModule, task::TaskModule};
+    use crate::module::testing;
+    use crate::module::task::TaskModule;
+    use crate::module::util::UtilModule;
+    use crate::module::LuaModule;
 
     async fn global_count(lua: &Lua) -> i64 {
         lua.globals().get("count").unwrap()
@@ -212,8 +290,7 @@ mod task_test {
 
     #[tokio::test]
     async fn once_test() {
-        let lua: &'static Lua = Box::leak(Box::new(Lua::new()));
-        TaskModule::registry(lua).unwrap();
+        let lua = testing::lua_with::<TaskModule>();
         lua.load(
             r#"
         count = 0
@@ -230,14 +307,14 @@ mod task_test {
 
     #[tokio::test]
     async fn loop_test() {
-        let lua: &'static Lua = Box::leak(Box::new(Lua::new()));
-        TaskModule::registry(lua).unwrap();
+        let lua = testing::lua_with::<TaskModule>();
         lua.load(
             r#"
         count = 0
         local task = require('task')
         loop_task = task.new('loop', function() count = count + 1 return true end, 10)
-        loop_task:run()
+        loop_task:start()
+        assert(not pcall(function() loop_task:run() end)) -- loop 只能 start
         "#,
         )
         .exec()
@@ -252,14 +329,13 @@ mod task_test {
 
     #[tokio::test]
     async fn delay_test() {
-        let lua: &'static Lua = Box::leak(Box::new(Lua::new()));
-        TaskModule::registry(lua).unwrap();
+        let lua = testing::lua_with::<TaskModule>();
         lua.load(
             r#"
         count = 0
         local task = require('task')
         local delay_task = task.new('delay', function() count = count + 1 end, 30)
-        delay_task:run()
+        delay_task:start()
         "#,
         )
         .exec()
@@ -271,8 +347,7 @@ mod task_test {
 
     #[tokio::test]
     async fn repeat_run_test() {
-        let lua: &'static Lua = Box::leak(Box::new(Lua::new()));
-        TaskModule::registry(lua).unwrap();
+        let lua = testing::lua_with::<TaskModule>();
         lua.load(
             r#"
         count = 0
@@ -285,5 +360,25 @@ mod task_test {
         .unwrap();
         tokio::time::sleep(Duration::from_millis(300)).await;
         assert_eq!(global_count(lua).await, 3);
+    }
+
+    #[tokio::test]
+    async fn timeout_test() {
+        let lua = testing::lua_with::<TaskModule>();
+        UtilModule::registry(lua).unwrap();
+        let start = std::time::Instant::now();
+        lua.load(
+            r#"
+        local task = require('task')
+        local util = require('util')
+        -- delay 任务 handler 休眠 5s, 但超时 50ms 即中断
+        local t = task.new('delay', function() util.sleep(5000) end, 10, 50)
+        t:start()
+        "#,
+        )
+        .exec_async()
+        .await
+        .unwrap();
+        assert!(start.elapsed() < Duration::from_secs(2));
     }
 }
