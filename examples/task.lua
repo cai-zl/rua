@@ -1,11 +1,11 @@
 local task      = require("task")
-local runtime   = require("runtime")
+local rt   = require("rt")
 
 -- 所有类型的任务都可自由选择是否传递参数
 -- once 任务用 :run() 立即执行; loop/delay 任务用 :start() 启动后台调度, :stop() 停止
 
 -- task.new 第4个可选参数为 handler 超时(ms), 仅对 loop/delay 后台执行生效
--- 超时会中断本次执行并上报 runtime.on_error
+-- 超时会中断本次执行并上报 rt.on_error
 
 -- 运行单次任务
 local once_task = task.new("once", function()
@@ -50,4 +50,4 @@ delay_task:repeat_run(10, { name = "tom" })
 -- 循环/延时任务可通过stop提前停止
 -- loop_task:stop()
 
-runtime.wait_ctrl_c()
+rt.wait_ctrl_c()

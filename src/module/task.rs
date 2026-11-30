@@ -268,7 +268,7 @@ impl LuaModule for TaskModule {
         lua.register_userdata_type::<Self>(|_| {})?;
         let module = lua.create_table()?;
         module.set("new", lua.create_function(Self::new)?)?;
-        lua.register_module("task", module)?;
+        lua.register_module(Self::NAME, module)?;
         Ok(())
     }
 }

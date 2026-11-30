@@ -111,7 +111,7 @@ impl LuaModule for ListModule {
         lua.register_userdata_type::<Self>(|_| {})?;
         let module = lua.create_table()?;
         module.set("new", lua.create_function(Self::call)?)?;
-        lua.register_module("list", module)?;
+        lua.register_module(Self::NAME, module)?;
         Ok(())
     }
 }

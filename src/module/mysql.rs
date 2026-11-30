@@ -395,7 +395,7 @@ impl LuaModule for MySqlModule {
                 async move { m.transaction(callback).await }
             })?,
         )?;
-        lua.register_module("mysql", api)?;
+        lua.register_module(Self::NAME, api)?;
         Ok(())
     }
 }

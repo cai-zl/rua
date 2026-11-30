@@ -2,55 +2,90 @@
 name: rua
 description: >
   Building and running scripted projects with the `rua` runtime — a single
-  self-contained Lua 5.4 binary with 16 built-in modules (file/archive, http,
-  mysql, mqtt, task scheduling, json/xml, ...). Nothing else to install:
+  self-contained Lua 5.4 binary with 17 built-in modules (file/archive, http,
+  mysql, mqtt, task scheduling, json/xml, ...) plus cargo-style project
+  tasks (`rua new/run/add/ls`, manifest `rua.lua`). Nothing else to install:
   write .lua files and run them with the binary. Use when developing an
   automation tool, daemon, or batch job as a rua project, or writing any
   .lua that runs on rua.
-argument-hint: "[project/]main.lua"
+argument-hint: "[lua <script.lua> | run <task>] "
 ---
 
 # Building projects with rua
 
-`rua` is one self-contained binary: Lua 5.4 plus 16 built-in modules
+`rua` is one self-contained binary: Lua 5.4 plus 17 built-in modules
 (filesystem, archive, HTTP, MySQL, MQTT, task scheduling, JSON/XML, geo,
 logging) compiled in. Assume `rua` is already installed and on `PATH`
 (otherwise substitute the full path to the binary in the commands below).
+
+## Subcommands
+
+```
+rua lua <script.lua>          run a script; all built-in modules registered at startup
+rua new <name>                scaffold <name>/rua.lua + <name>/src/main.lua
+rua add [<module>]            append project.dep("<module>") to rua.lua; no name: list modules
+rua run [<task>] [args...]    run a task from rua.lua (no task name: task `default`)
+rua ls                        list tasks (definition order)
+```
+
+- The old bare entry is gone: `rua myscript.lua` errors with
+  `unknown command`; scripts always go through `rua lua`.
+- `rua run`/`rua ls`/`rua add` walk up from the cwd to find `rua.lua` and
+  switch the cwd to the project root — task-relative paths resolve against
+  the manifest directory (like `make -C`).
+- Errors exit 1 via `Error: ...` on stderr; `rua` with no args prints usage
+  and exits 0.
 
 ## Project layout (verified pattern)
 
 ```
 myproject/
-  main.lua            entry point
-  lib.lua             local module (or lib/*.lua)
+  rua.lua             manifest: project.dep + project.task
+  src/main.lua        default task's entry script
 ```
 
-- Run **from the project directory**: `rua main.lua` — script paths and
-  `require` are resolved against the process cwd, and `.\?.lua` is already in
-  the default `package.path`, so `require("lib")` works out of the box.
-- Subdirectory modules: extend the path at the top of the entry file:
-  ```lua
-  package.path = "./app/?.lua;" .. package.path
-  local extra = require("extra")
-  ```
-- `dofile`/`loadfile` and `runtime.execute`/`runtime.load_func` also load
-  local `.lua` files by path (cwd-relative).
-- `main.lua` typically: wire up tasks, then block with `runtime.wait_ctrl_c()`.
+A scaffolded `rua.lua`:
+
+```lua
+local project = require("project")
+project.dep("log")
+project.dep("rt")
+local rt = require("rt")
+
+project.task("default", function(args)
+    return rt.execute("src/main.lua")
+end, "运行 src/main.lua")
+```
+
+- **Dependencies**: `project.dep(name)` declares a built-in module; it must
+  appear before the matching `require` (built-ins load lazily on first
+  `require`). Undeclared built-in requires fail with
+  ``module `x` is not declared; add project.dep("x") to rua.lua``. The
+  `project` module itself needs no declaration. Duplicate declarations are
+  ignored. Requires of non-builtin names (local files like `./lib.lua` via
+  the default `package.path`) bypass the gate.
+- **Tasks**: `project.task(name, fn, desc?)` — `fn(args)` receives the
+  args after the task name as a 1-based array (`rua run build --release` →
+  `args[1] == "--release"`). Later definitions override same-name tasks and
+  keep the original position; return values are ignored. `rua run` with no
+  task name runs `default`.
+- Local modules still work as before: `require("./lib")` from `main.lua`,
+  `dofile`/`loadfile`, and `rt.execute`/`rt.load_func` load by
+  cwd-relative path.
 
 ## Running & debugging
 
 ```bash
-rua main.lua
+rua lua main.lua       # ad-hoc script, all modules available
+rua run                # project default task (cwd anywhere inside the project)
 ```
 
-- Exactly one CLI arg = the script. Extra args are rejected; no args =
-  register modules and exit (smoke test).
-- `print()` goes to stdout; a script error prints a Lua error and exits 1 —
-  check the exit code to detect failure.
+- A script/task error prints a Lua error and exits 1 — check the exit code
+  to detect failure.
 - Prefer `log.info/warn/error` over bare `print` for anything you might grep
   later (timestamped, leveled).
 - Background failures are invisible by default — register
-  `runtime.on_error(function(source, err) log.error(source .. ": " .. err) end)`.
+  `rt.on_error(function(source, err) log.error(source .. ": " .. err) end)`.
 
 ## Conventions (misuse fails fast with a pointed error)
 
@@ -58,17 +93,26 @@ rua main.lua
   delay-only; `:stop()` cancels.
 - **Deletion verbs**: KV `cache.del`; filesystem/list `remove*`.
 - **Env pairs** `util.get_env` / `util.set_env`; exit-wait is
-  `runtime.wait_ctrl_c()`.
+  `rt.wait_ctrl_c()`.
 - **`len` means count** everywhere (cache/list `len`, archive `:len` — entry
   count, never bytes).
 - **Return contract in loops**: handler returning `false` ends the loop;
   `true`/`nil` continues; a raised error is reported and the loop continues.
-- **No sandbox**: the script is fully trusted — file/command/http/mysql are
+- **No sandbox**: the script is fully trusted — file/cmd/http/mysql are
   unrestricted. Only run scripts you wrote or reviewed.
 
 ## Module capabilities (exact signatures)
 
 ```lua
+local project = require("project")
+project.dep(name)                       -- declare a built-in dep (before require!)
+project.task(name, fn, desc?)           -- fn(args); `default` runs on bare `rua run`
+
+local cmd = require("cmd")
+cmd.exec(prog, ...args)                 -- wait, return trimmed stdout; stderr only on error
+cmd.run(prog, ...args)                  -- wait, output streams live to the terminal; nonzero exit raises
+cmd.spawn(prog, inherit_out, ...args)   -- background; inherit_out=false silences
+
 local cache = require("cache")
 cache.set(k, v)         -- v may be any Lua value incl. tables
 cache.get(k)            -- value or nil
@@ -82,12 +126,12 @@ t:start(args?)          -- loop/delay: start background scheduling
 t:repeat_run(n, args?)  -- delay only: run n times
 t:stop()                -- abort background loop
 
-local runtime = require("runtime")
-runtime.schedule(fn_or_script_path, interval_ms, timeout_ms?)  -- -> handle :stop()
-runtime.execute(fn_or_script_path)      -- run once (paths are cwd-relative)
-runtime.load_func("./script.lua")       -- script must `return function(...)`
-runtime.on_error(handler)               -- handler(source, err)
-runtime.wait_ctrl_c()
+local rt = require("rt")
+rt.schedule(fn_or_script_path, interval_ms, timeout_ms?)  -- -> handle :stop()
+rt.execute(fn_or_script_path)      -- run once (paths are cwd-relative)
+rt.load_func("./script.lua")       -- script must `return function(...)`
+rt.on_error(handler)               -- handler(source, err)
+rt.wait_ctrl_c()
 
 local file = require("file")
 file.write_string(p, s) file.append_string(p, s) file.read_string(p)
@@ -154,6 +198,9 @@ ext.register(name, tbl)                  -- register a Lua table as require-able
 
 ## Gotchas
 
+- **project mode**: `project.dep` must precede the matching `require` —
+  the module registers at first require, not at startup. `rua run/ls/add`
+  re-root the cwd at `rua.lua`; `rua lua` keeps the caller's cwd.
 - **mqtt**: payload is UTF-8 text — non-UTF-8 bytes become U+FFFD. `init`
   must run before `connect`; after a broker disconnect the state auto-clears
   and `publish` raises "mqtt not connected" (re-`connect`, no re-`init`).
@@ -168,12 +215,16 @@ ext.register(name, tbl)                  -- register a Lua table as require-able
 - **archive**: `:len()`/`:files()`/`:save()`/`:read_string()` re-scan the
   archive per call — fine for a few members, O(n²) over a big package (use
   `:extract` once instead).
-- **No REPL**: one script per process. Structure projects as `main.lua` +
-  required modules and re-run to iterate.
+- **cmd.run vs cmd.exec**: `run` streams output live (build-style tasks,
+  stderr included) and raises on nonzero exit; `exec` captures stdout and
+  only surfaces stderr in the error text.
+- **No REPL**: one script/task run per process. Structure projects as
+  `rua.lua` tasks + required modules and re-run to iterate.
 
 ## Sources of truth
 
 The rua repo's `examples/<module>.lua` are runnable references per module;
-implementations live in `src/module/<name>.rs`; Rust-side design rules in
-`AGENTS.md`. When a script behaves differently from this reference, read the
-matching module source.
+implementations live in `src/module/<name>.rs` (`archive.rs`, `cmd.rs`,
+`rt.rs`, `project.rs`, ...); Rust-side design rules in `AGENTS.md`. When a
+script behaves differently from this reference, read the matching module
+source.

@@ -134,7 +134,7 @@ impl LuaModule for HttpModule {
             "multipart",
             lua.create_function(|_lua, _: ()| Ok(HttpFormDataUserData::new()))?,
         )?;
-        lua.register_module("http", module)?;
+        lua.register_module(Self::NAME, module)?;
         Ok(())
     }
 }

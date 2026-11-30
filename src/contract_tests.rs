@@ -2,11 +2,6 @@ use mlua::prelude::*;
 
 use crate::module;
 
-const KNOWN_MODULES: &[&str] = &[
-    "archive", "cache", "mqtt", "mysql", "serde", "util", "log", "task", "list", "runtime", "ext",
-    "str", "command", "geo", "file", "http",
-];
-
 /// examples/ 是模块 API 的唯一参考文档:
 /// 保证每个示例语法可编译, 且 require 的模块都真实存在 (只编译不执行, 示例有真实副作用)
 #[test]
@@ -22,7 +17,7 @@ fn examples_compile_and_require_known_modules() -> anyhow::Result<()> {
         lua.load(path.clone()).into_function()?;
         for name in require_names(&src) {
             assert!(
-                KNOWN_MODULES.contains(&name.as_str()),
+                module::is_builtin(&name),
                 "{} requires unknown module `{}`",
                 path.display(),
                 name

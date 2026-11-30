@@ -122,7 +122,7 @@ impl LuaModule for FileModule {
             "create_dir_all",
             lua.create_async_function(Self::create_dir_all)?,
         )?;
-        lua.register_module("file", module)?;
+        lua.register_module(Self::NAME, module)?;
         Ok(())
     }
 }

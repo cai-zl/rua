@@ -28,7 +28,7 @@ impl LuaModule for ArchiveModule {
         let module = lua.create_table()?;
         module.set("read_tar_gz", lua.create_async_function(Self::read_tar_gz)?)?;
         module.set("read_zip", lua.create_async_function(Self::read_zip)?)?;
-        lua.register_module("archive", module)?;
+        lua.register_module(Self::NAME, module)?;
         Ok(())
     }
 }

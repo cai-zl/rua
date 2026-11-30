@@ -235,7 +235,7 @@ impl MqttModule {
                 }
             })?,
         )?;
-        lua.register_module("mqtt", api)?;
+        lua.register_module(<Self as LuaModule>::NAME, api)?;
         Ok(())
     }
 }

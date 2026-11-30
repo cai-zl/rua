@@ -7,9 +7,9 @@ use crate::core::state::RuntimeState;
 use crate::module::task::TaskModule;
 use crate::module::LuaModule;
 
-pub struct RuntimeModule;
+pub struct RtModule;
 
-impl RuntimeModule {
+impl RtModule {
     /// 定时执行函数/脚本; 复用 task 的 loop 调度 (统一超时/错误上报/"return false 结束"语义),
     /// 返回任务句柄, 用 :stop() 停止
     fn schedule(
@@ -77,8 +77,8 @@ fn check_file_path(path: &str) -> anyhow::Result<&Path> {
     Ok(path)
 }
 
-impl LuaModule for RuntimeModule {
-    const NAME: &'static str = "runtime";
+impl LuaModule for RtModule {
+    const NAME: &'static str = "rt";
 
     fn registry(lua: &'static Lua) -> anyhow::Result<()> {
         let module = lua.create_table()?;
@@ -94,7 +94,7 @@ impl LuaModule for RuntimeModule {
                 Ok(())
             })?,
         )?;
-        lua.register_module("runtime", module)?;
+        lua.register_module(Self::NAME, module)?;
         Ok(())
     }
 }

@@ -71,7 +71,7 @@ impl LuaModule for UtilModule {
         module.set("base64_encode", lua.create_function(Self::base64_encode)?)?;
         module.set("base64_decode", lua.create_function(Self::base64_decode)?)?;
         module.set("cwd", lua.create_function(Self::cwd)?)?;
-        lua.register_module("util", module)?;
+        lua.register_module(Self::NAME, module)?;
         Ok(())
     }
 }

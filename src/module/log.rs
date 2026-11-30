@@ -43,7 +43,7 @@ impl LuaModule for LogModule {
         module.set("debug", lua.create_function(Self::debug)?)?;
         module.set("warn", lua.create_function(Self::warn)?)?;
         module.set("error", lua.create_function(Self::error)?)?;
-        lua.register_module("log", module)?;
+        lua.register_module(Self::NAME, module)?;
         Ok(())
     }
 }

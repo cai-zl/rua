@@ -4,7 +4,7 @@ use mlua::prelude::Lua;
 ///
 /// 新增模块步骤:
 /// 1. 在 src/module/ 下新建文件并实现本 trait
-/// 2. 在本文件添加 `mod` 声明, 并把类型加入 [register_module] 的注册列表
+/// 2. 在本文件添加 `mod` 声明, 并把类型加入下方 [BUILTIN] 表
 pub trait LuaModule {
     /// 注册到 Lua 的 require 名称 (用于错误信息)
     const NAME: &'static str;
@@ -13,21 +13,10 @@ pub trait LuaModule {
     fn registry(lua: &'static Lua) -> anyhow::Result<()>;
 }
 
-/// 依次注册模块, 任一失败则返回带模块名的错误。
-macro_rules! register_modules {
-    ($lua:expr, $($ty:path),+ $(,)?) => {
-        $(
-            if let Err(e) = <$ty>::registry($lua) {
-                return Err(anyhow::anyhow!("{} module load error: {}", <$ty>::NAME, e));
-            }
-        )+
-    };
-}
-
 mod archive;
 mod cache;
-mod command;
-mod extension;
+mod cmd;
+mod ext;
 mod file;
 mod geo;
 mod http;
@@ -35,40 +24,51 @@ mod list;
 mod log;
 mod mqtt;
 mod mysql;
-mod runtime;
+pub(crate) mod project;
+mod rt;
 mod serde;
 mod str;
 mod task;
 mod util;
 
 use self::{
-    archive::ArchiveModule, cache::CacheModule, command::CommandModule, extension::ExtensionModule,
+    archive::ArchiveModule, cache::CacheModule, cmd::CmdModule, ext::ExtModule,
     file::FileModule, geo::GeoModule, http::HttpModule, list::ListModule, log::LogModule,
-    mqtt::MqttModule, mysql::MySqlModule, runtime::RuntimeModule, serde::SerdeModule,
-    str::StrModule, task::TaskModule, util::UtilModule,
+    mqtt::MqttModule, mysql::MySqlModule, project::ProjectModule, rt::RtModule, serde::SerdeModule, str::StrModule,
+    task::TaskModule, util::UtilModule,
 };
 
+/// 内置模块表 (唯一来源): rua lua 全量注册, 项目模式按 project.dep 声明按名注册
+pub(crate) const BUILTIN: &[(&str, fn(&'static Lua) -> anyhow::Result<()>)] = &[
+    (CacheModule::NAME, CacheModule::registry),
+    (MqttModule::NAME, MqttModule::registry),
+    (MySqlModule::NAME, MySqlModule::registry),
+    (SerdeModule::NAME, SerdeModule::registry),
+    (UtilModule::NAME, UtilModule::registry),
+    (LogModule::NAME, LogModule::registry),
+    (TaskModule::NAME, TaskModule::registry),
+    (ListModule::NAME, ListModule::registry),
+    (RtModule::NAME, RtModule::registry),
+    (ExtModule::NAME, ExtModule::registry),
+    (StrModule::NAME, StrModule::registry),
+    (CmdModule::NAME, CmdModule::registry),
+    (GeoModule::NAME, GeoModule::registry),
+    (FileModule::NAME, FileModule::registry),
+    (ArchiveModule::NAME, ArchiveModule::registry),
+    (HttpModule::NAME, HttpModule::registry),
+    (ProjectModule::NAME, ProjectModule::registry),
+];
+
+/// 依次注册全部内置模块, 任一失败则返回带模块名的错误
 pub fn register_module(lua: &'static Lua) -> anyhow::Result<()> {
-    register_modules!(
-        lua,
-        CacheModule,
-        MqttModule,
-        MySqlModule,
-        SerdeModule,
-        UtilModule,
-        LogModule,
-        TaskModule,
-        ListModule,
-        RuntimeModule,
-        ExtensionModule,
-        StrModule,
-        CommandModule,
-        GeoModule,
-        FileModule,
-        ArchiveModule,
-        HttpModule,
-    );
+    for (name, registry) in BUILTIN {
+        registry(lua).map_err(|e| anyhow::anyhow!("{name} module load error: {e}"))?;
+    }
     Ok(())
+}
+
+pub fn is_builtin(name: &str) -> bool {
+    BUILTIN.iter().any(|(n, _)| *n == name)
 }
 
 #[cfg(test)]

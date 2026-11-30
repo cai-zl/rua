@@ -109,7 +109,7 @@ impl LuaModule for SerdeModule {
         module.set("from_json", lua.create_function(SerdeModule::from_json)?)?;
         module.set("from_xml", lua.create_function(SerdeModule::from_xml)?)?;
         module.set("to_xml", lua.create_function(SerdeModule::to_xml)?)?;
-        lua.register_module("serde", module)?;
+        lua.register_module(Self::NAME, module)?;
         Ok(())
     }
 }

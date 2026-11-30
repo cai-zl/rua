@@ -44,7 +44,7 @@ impl LuaModule for StrModule {
         module.set("trim_end", lua.create_function(Self::trim_end)?)?;
         module.set("starts_with", lua.create_function(Self::starts_with)?)?;
         module.set("ends_with", lua.create_function(Self::ends_with)?)?;
-        lua.register_module("str", module)?;
+        lua.register_module(Self::NAME, module)?;
         Ok(())
     }
 }

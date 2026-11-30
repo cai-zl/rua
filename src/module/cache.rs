@@ -111,7 +111,7 @@ impl LuaModule for CacheModule {
                 }
             })?,
         )?;
-        lua.register_module("cache", api)?;
+        lua.register_module(Self::NAME, api)?;
         Ok(())
     }
 }

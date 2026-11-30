@@ -1,5 +1,5 @@
 local mqtt = require("mqtt")
-local runtime = require("runtime")
+local rt = require("rt")
 local util = require("util")
 
 -- 注意: payload 按 UTF-8 文本处理, 非 UTF-8 字节会被替换为 U+FFFD
@@ -18,7 +18,7 @@ for i = 1, 10, 1 do
     mqtt.publish("bar", "foo")
     util.sleep(100)
 end
-runtime.ctrl_c()
+rt.ctrl_c()
 
 -- 断开连接并停止收发
 -- mqtt.close()
