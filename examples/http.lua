@@ -21,14 +21,15 @@ local res = http.request({
     headers = { ["X-Token"] = "abc" },
     -- timeout_ms = 5000, -- 单次请求超时(ms), 覆盖全局默认
 })
-print(res.headers["Content-Type"][1])
+-- 响应头名统一为小写
+print(res.headers["content-type"][1])
 local data = serde.from_json(res.text)
 print(data["headers"]["X-Token"])
 
 -- multipart表单
 local form = http.multipart()
 form:text("field", "value")
-form:file("file", "./foo.txt")
+form:file("file", "./examples/foo/foo.tar.gz1")
 local res = form:send("https://httpbin.org/post")
 print(res.status_code)
 

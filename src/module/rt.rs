@@ -39,7 +39,11 @@ impl RtModule {
                 let s = check_file_path(&s)?;
                 lua.load(s).exec_async().await?;
             }
-            _ => {}
+            _ => {
+                return Err(LuaError::RuntimeError(
+                    "chunk must be a function or a script path".to_string(),
+                ));
+            }
         };
         Ok(())
     }
@@ -62,7 +66,7 @@ impl RtModule {
         })
     }
 
-    async fn ctrl_c(_lua: Lua, _: ()) -> LuaResult<()> {
+    async fn wait_ctrl_c(_lua: Lua, _: ()) -> LuaResult<()> {
         tokio::signal::ctrl_c().await?;
         Ok(())
     }
@@ -85,16 +89,41 @@ impl LuaModule for RtModule {
         module.set("schedule", lua.create_function(Self::schedule)?)?;
         module.set("execute", lua.create_async_function(Self::execute)?)?;
         module.set("load_func", lua.create_function(Self::load_func)?)?;
-        module.set("wait_ctrl_c", lua.create_async_function(Self::ctrl_c)?)?;
+        module.set("wait_ctrl_c", lua.create_async_function(Self::wait_ctrl_c)?)?;
         module.set(
             "on_error",
             lua.create_function(|lua, handler: LuaFunction| {
-                // 注册后台失败钩子: task/schedule/mqtt/command 的后台错误回调 handler(source, err)
+                // 注册后台失败钩子: task/rt.schedule/mqtt/cmd 的后台错误回调 handler(source, err)
                 RuntimeState::get(lua).set_error_handler(handler);
                 Ok(())
             })?,
         )?;
         lua.register_module(Self::NAME, module)?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use crate::module::rt::RtModule;
+    use crate::module::testing;
+
+    // 离线可跑: 非法 chunk / 非法间隔 / 不存在的脚本都返回 Lua 错误, 不静默忽略
+    #[tokio::test]
+    async fn error_paths_test() {
+        let lua = testing::lua_with::<RtModule>();
+        lua.load(
+            r#"
+        local rt = require('rt')
+        assert(not pcall(rt.schedule, 42, 100))
+        assert(not pcall(rt.schedule, function() end, 0))
+        assert(not pcall(rt.schedule, './nope.lua', 100))
+        assert(not pcall(rt.load_func, './nope.lua'))
+        assert(not pcall(rt.execute, 42))
+        "#,
+        )
+        .exec_async()
+        .await
+        .unwrap();
     }
 }

@@ -238,3 +238,27 @@ impl IntoLua for HttpResponse {
         Ok(LuaValue::Table(res))
     }
 }
+
+#[cfg(test)]
+mod test {
+    use crate::module::http::HttpModule;
+    use crate::module::testing;
+
+    // 离线可跑: 参数校验都在发网络请求之前返回错误
+    #[tokio::test]
+    async fn error_paths_test() {
+        let lua = testing::lua_with::<HttpModule>();
+        lua.load(
+            r#"
+        local http = require('http')
+        assert(not pcall(http.request, {}))
+        assert(not pcall(http.request, { url = 'http://127.0.0.1:1', method = 'BOGUS' }))
+        assert(not pcall(http.request, { url = 'http://127.0.0.1:1', body = 42 }))
+        assert(not pcall(http.post_form, 'http://127.0.0.1:1', { a = 1 }))
+        "#,
+        )
+        .exec_async()
+        .await
+        .unwrap();
+    }
+}

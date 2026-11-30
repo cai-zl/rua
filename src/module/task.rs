@@ -14,28 +14,19 @@ pub enum TaskType {
 
 impl FromLua for TaskType {
     fn from_lua(value: mlua::Value, _lua: &Lua) -> LuaResult<Self> {
-        if !value.is_string() {
-            return Err(mlua::Error::RuntimeError(
-                "type error, can not convert to TaskType".to_string(),
-            ));
-        }
-        match value.as_string() {
-            Some(v) => {
-                if v.eq("once") {
-                    Ok(Self::Once)
-                } else if v.eq("loop") {
-                    Ok(Self::Loop)
-                } else if v.eq("delay") {
-                    Ok(Self::Delay)
-                } else {
-                    Err(mlua::Error::RuntimeError(
-                        "value error, can not convert to TaskType".to_string(),
-                    ))
-                }
-            }
-            None => Err(mlua::Error::RuntimeError(
-                "value is empty, can not convert to TaskType".to_string(),
-            )),
+        let ty = value.type_name();
+        let mlua::Value::String(s) = value else {
+            return Err(mlua::Error::RuntimeError(format!(
+                "task type must be a string, got {ty}"
+            )));
+        };
+        match s.to_str()?.as_ref() {
+            "once" => Ok(Self::Once),
+            "loop" => Ok(Self::Loop),
+            "delay" => Ok(Self::Delay),
+            other => Err(mlua::Error::RuntimeError(format!(
+                "unknown task type `{other}`, expected once, loop or delay"
+            ))),
         }
     }
 }
@@ -44,7 +35,7 @@ pub struct TaskModule {
     r#type: TaskType,
     handler: LuaFunction,
     interval: Option<u64>,
-    /// handler 单次执行超时(ms); 仅对后台执行的 loop/delay 生效, 超时中断并上报 runtime.on_error
+    /// handler 单次执行超时(ms); 仅对后台执行的 loop/delay 生效, 超时中断并上报 rt.on_error
     timeout_ms: Option<u64>,
     abort: Option<tokio::task::AbortHandle>,
 }
@@ -108,20 +99,21 @@ impl TaskModule {
             if delay_first {
                 tokio::time::sleep(d).await;
             }
-            let mut ticker = tokio::time::interval(d);
             match times {
                 None => loop {
-                    ticker.tick().await;
                     if !Self::tick(&task_state, &handler, timeout_ms, args.clone()).await {
                         break;
                     }
+                    // 间隔从上次运行结束起算: handler 耗时超过间隔时, 下一次仍等满一个间隔,
+                    // 避免背靠背连发 (tokio interval 的 Delay 遇错过节拍也是立即返回)
+                    tokio::time::sleep(d).await;
                 },
                 Some(n) => {
                     for _ in 0..n {
-                        ticker.tick().await;
                         if !Self::tick(&task_state, &handler, timeout_ms, args.clone()).await {
                             break;
                         }
+                        tokio::time::sleep(d).await;
                     }
                 }
             }
@@ -228,7 +220,7 @@ impl TaskModule {
         Ok(())
     }
 
-    /// runtime.schedule 复用: 构造 loop 任务 (未启动)
+    /// rt.schedule 复用: 构造 loop 任务 (未启动)
     pub(crate) fn new_loop(handler: LuaFunction, interval: u64, timeout_ms: Option<u64>) -> Self {
         Self {
             r#type: TaskType::Loop,
@@ -384,5 +376,34 @@ mod task_test {
         .await
         .unwrap();
         assert!(start.elapsed() < Duration::from_secs(2));
+    }
+
+    // handler 耗时超过间隔时, 相邻两次开始时间的间隔仍应 >= 耗时 + 间隔 (Burst 会变成背靠背 ~120ms)
+    #[tokio::test]
+    async fn slow_handler_keeps_gap_test() {
+        let lua = testing::lua_with::<TaskModule>();
+        UtilModule::registry(lua).unwrap();
+        lua.load(
+            r#"
+        stamps = {}
+        local task, util = require('task'), require('util')
+        t = task.new('loop', function()
+            stamps[#stamps + 1] = util.timestamp_ms()
+            util.sleep(120)
+        end, 50)
+        t:start()
+        "#,
+        )
+        .exec_async()
+        .await
+        .unwrap();
+        tokio::time::sleep(Duration::from_millis(700)).await;
+        lua.load("t:stop()").exec().unwrap();
+        let stamps = lua.globals().get::<LuaTable>("stamps").unwrap();
+        for i in 2..=stamps.raw_len() {
+            let prev: i64 = stamps.get(i - 1).unwrap();
+            let cur: i64 = stamps.get(i).unwrap();
+            assert!(cur - prev >= 160, "gap between runs {}ms", cur - prev);
+        }
     }
 }

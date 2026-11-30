@@ -6,6 +6,7 @@ local util = require("util")
 -- mqtt.init 第6个可选参数为 QoS: 0=至多一次 1=至少一次 2=恰好一次 (默认 0)
 -- mqtt.init("test", "172.16.63.166", 31927, "admin", "admin@gdu", 1)
 mqtt.init("test", "172.16.63.166", 31927, "admin", "admin@gdu")
+-- 断线自动重连: 连接失败经 rt.on_error 上报 (source = "mqtt"), 每 2s 重试, 连上后自动重新订阅
 mqtt.connect({ "foo", "bar" }, function(topic, payload)
     print(topic .. " -> " .. payload)
 end)
@@ -18,7 +19,7 @@ for i = 1, 10, 1 do
     mqtt.publish("bar", "foo")
     util.sleep(100)
 end
-rt.ctrl_c()
+rt.wait_ctrl_c()
 
 -- 断开连接并停止收发
 -- mqtt.close()

@@ -21,8 +21,7 @@ impl UtilModule {
     }
 
     fn timestamp_ms(_: &Lua, _: ()) -> LuaResult<i64> {
-        let now = Utc::now();
-        Ok(now.timestamp() * 1000 + now.timestamp_subsec_millis() as i64)
+        Ok(Utc::now().timestamp_millis())
     }
 
     fn now(_: &Lua, _: ()) -> LuaResult<String> {
@@ -35,6 +34,13 @@ impl UtilModule {
     }
 
     fn set_env(_: &Lua, (name, value): (String, String)) -> LuaResult<()> {
+        // std::env::set_var 遇到非法 key/value 会 panic (release 下 panic=abort 直接退出进程), 先校验
+        if name.is_empty() || name.contains(['=', '\0']) || value.contains('\0') {
+            return Err(LuaError::RuntimeError(
+                "environment variable name must be non-empty and must not contain '=' or NUL, value must not contain NUL"
+                    .to_string(),
+            ));
+        }
         // shortcut: std::env::set_var 与并发 getenv 在多线程进程(Linux)下是 UB;
         // 仅限启动早期或确定无并发读取时使用, 更安全的做法是进程启动时注入变量
         unsafe { std::env::set_var(&name, &value) };
@@ -94,6 +100,10 @@ mod test {
         util.set_env('RUA_TEST_VAR', 'hello')
         assert(util.get_env('RUA_TEST_VAR') == 'hello')
         assert(util.get_env('RUA_TEST_NOPE') == nil)
+        -- 非法 key/value 返回错误而不是 panic
+        assert(not pcall(util.set_env, '', 'x'))
+        assert(not pcall(util.set_env, 'A=B', 'x'))
+        assert(not pcall(util.set_env, 'A', 'x\0'))
         assert(util.base64_encode('hello') == 'aGVsbG8=')
         assert(util.base64_decode('aGVsbG8=') == 'hello')
         assert(type(util.cwd()) == 'string')

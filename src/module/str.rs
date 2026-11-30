@@ -1,35 +1,32 @@
-use mlua::{Lua, LuaSerdeExt};
+use mlua::Lua;
 
 use crate::module::LuaModule;
 
 pub struct StrModule;
 
 impl StrModule {
-    fn split(lua: &Lua, (str, pat): (String, String)) -> mlua::Result<mlua::Value> {
-        let result = str.split(&pat);
-        let result = result.collect::<Vec<&str>>();
-        let result = lua.to_value(&result)?;
-        Ok(result)
+    fn split(_: &Lua, (s, pat): (String, String)) -> mlua::Result<Vec<String>> {
+        Ok(s.split(&pat).map(str::to_string).collect())
     }
 
-    fn trim(lua: &Lua, str: String) -> mlua::Result<mlua::Value> {
-        lua.to_value(str.trim())
+    fn trim(_: &Lua, s: String) -> mlua::Result<String> {
+        Ok(s.trim().to_string())
     }
 
-    fn trim_start(lua: &Lua, str: String) -> mlua::Result<mlua::Value> {
-        lua.to_value(str.trim_start())
+    fn trim_start(_: &Lua, s: String) -> mlua::Result<String> {
+        Ok(s.trim_start().to_string())
     }
 
-    fn trim_end(lua: &Lua, str: String) -> mlua::Result<mlua::Value> {
-        lua.to_value(str.trim_end())
+    fn trim_end(_: &Lua, s: String) -> mlua::Result<String> {
+        Ok(s.trim_end().to_string())
     }
 
-    fn starts_with(_lua: &Lua, (str, prefix): (String, String)) -> mlua::Result<bool> {
-        Ok(str.starts_with(&prefix))
+    fn starts_with(_lua: &Lua, (s, prefix): (String, String)) -> mlua::Result<bool> {
+        Ok(s.starts_with(&prefix))
     }
 
-    fn ends_with(_lua: &Lua, (str, suffix): (String, String)) -> mlua::Result<bool> {
-        Ok(str.ends_with(&suffix))
+    fn ends_with(_lua: &Lua, (s, suffix): (String, String)) -> mlua::Result<bool> {
+        Ok(s.ends_with(&suffix))
     }
 }
 
