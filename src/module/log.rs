@@ -52,7 +52,7 @@ impl LuaModule for LogModule {
 mod log_test {
     use crate::module::log::LogModule;
     use crate::module::testing;
-    use mlua::Lua;
+    
 
     #[test]
     fn test() {

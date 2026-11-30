@@ -118,7 +118,7 @@ impl LuaModule for ListModule {
 
 #[cfg(test)]
 mod list_test {
-    use mlua::Lua;
+    
 
     use crate::module::list::ListModule;
     use crate::module::testing;

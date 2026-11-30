@@ -236,7 +236,7 @@ impl XmlElement {
 #[cfg(test)]
 mod test {
 
-    use mlua::prelude::*;
+    
 
     use crate::module::serde::SerdeModule;
     use crate::module::testing;

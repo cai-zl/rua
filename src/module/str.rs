@@ -51,7 +51,7 @@ impl LuaModule for StrModule {
 
 #[cfg(test)]
 mod test {
-    use mlua::prelude::*;
+    
 
     use crate::module::str::StrModule;
     use crate::module::testing;
