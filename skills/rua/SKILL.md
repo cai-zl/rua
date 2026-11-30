@@ -130,6 +130,7 @@ cache.del(k) cache.has(k) cache.keys() cache.len() cache.clear()
 local task = require("task")
 local t = task.new("once"|"loop"|"delay", handler, interval_ms?, timeout_ms?)
 -- handler(args) -> true continues loop, false ends; timeout_ms: loop/delay only
+-- loop runs immediately, delay waits one interval; next run = previous end + interval
 t:run()                 -- once: execute immediately
 t:start(args?)          -- loop/delay: start background scheduling
 t:repeat_run(n, args?)  -- delay only: run n times
@@ -137,7 +138,7 @@ t:stop()                -- abort background loop
 
 local rt = require("rt")
 rt.schedule(fn_or_script_path, interval_ms, timeout_ms?)  -- -> handle :stop()
-rt.execute(fn_or_script_path)      -- run once (paths are cwd-relative)
+rt.execute(fn_or_script_path)      -- run once (paths are cwd-relative; other types raise)
 rt.load_func("./script.lua")       -- script must `return function(...)`
 rt.on_error(handler)               -- handler(source, err)
 rt.wait_ctrl_c()
@@ -160,12 +161,13 @@ http.post_json(url, tbl) http.post_form(url, tbl)
 http.request{ url=..., method="GET", headers={..}, body="str"|tbl, timeout_ms=... }
 local f = http.multipart(); f:text(k, v); f:file(k, path); f:send(url)
 http.download(url, dest)                     -- streams to file
--- response: { status_code, status_msg, text, headers = { name = {v1, v2} } }
+-- response: { status_code, status_msg, text, headers = { lowercase_name = {v1, v2} } }
 
 local mqtt = require("mqtt")
 mqtt.init(id, host, port, username?, password?, qos?)  -- qos 0/1/2, default 0
 mqtt.connect(topics, function(topic, payload) end)     -- payload is UTF-8 text
-mqtt.publish(topic, payload) mqtt.close()
+                                                       -- auto-reconnects (2s); failures reported via rt.on_error
+mqtt.publish(topic, payload) mqtt.close()               -- publish buffers while reconnecting; raises after close()
 
 local mysql = require("mysql")
 mysql.connect(url)                       -- mysql://user:pass@host:3306/db
@@ -206,7 +208,7 @@ l:set_level("error")        -- per-logger threshold; nil follows the global leve
 
 local util = require("util")
 util.sleep(ms) util.uuid() util.timestamp_ms() util.now()   -- "YYYY-MM-DD HH:MM:SS"
-util.get_env(name) util.set_env(name, value)
+util.get_env(name) util.set_env(name, value)  -- set_env raises on invalid name/value (empty, '=', NUL)
 util.base64_encode(s) util.base64_decode(s) util.cwd()
 
 local ext = require("ext")
@@ -221,8 +223,11 @@ ext.list() ext.has(name) ext.unregister(name)   -- built-in names and duplicates
   the module registers at first require, not at startup. `rua run/ls/add`
   re-root the cwd at `rua.lua`; `rua lua` keeps the caller's cwd.
 - **mqtt**: payload is UTF-8 text — non-UTF-8 bytes become U+FFFD. `init`
-  must run before `connect`; after a broker disconnect the state auto-clears
-  and `publish` raises "mqtt not connected" (re-`connect`, no re-`init`).
+  must run before `connect`. The event loop auto-reconnects every 2s:
+  connection failures go to `rt.on_error` (source "mqtt") and `publish`
+  buffers (10-deep) until the reconnect; `connect` topics are
+  re-subscribed automatically. `mqtt.close()` is the manual way out —
+  after `close`, `publish` raises "mqtt not connected".
 - **mysql**: DECIMAL columns return **strings** (exact precision); NULL
   timestamp/date/time columns omit the key; parameters bind only
   nil/bool/integer/number/string.

@@ -20,8 +20,9 @@ rua run/ls:        src/main.rs → project::enter_project() → Context → proj
   - `fn registry(lua: &'static Lua) -> anyhow::Result<()>`
 - `BUILTIN` (`src/module/mod.rs`) is the single module table; `register_module` calls each `registry` in order and the first failure aborts startup as `"{NAME} module load error: {e}"`. Project mode registers `project` eagerly and installs `package.preload` hooks so the other modules register on first `require`, gated by `project.dep` declarations.
 - Stateful modules (`cache`, `mqtt`, `mysql`) hold state in `Arc<RwLock<..>>`; `registry` builds `Arc::new(Module::new(lua))` and every `create_async_function` closure clones the `Arc` into its future (see `cache.rs`). No module-level `Box::leak` — the only intentional leak is the `&'static Lua` in `Context::new()`.
-- Async model: single tokio runtime; Lua-facing functions are `create_async_function`; Rust→Lua callbacks use `call_async`. Background loops are `tokio::spawn` + `interval`; every background task registers its `AbortHandle` in `core::state::RuntimeState` (held in Lua app_data) via `track`/`track_auto`. `RuntimeState` also carries `on_shutdown` resource hooks, the `rt.on_error` handler, and `report_error` for background failures.
+- Async model: single tokio runtime; Lua-facing functions are `create_async_function`; Rust→Lua callbacks use `call_async`. Background loops are `tokio::spawn` with sleep-based pacing — the interval counts from the end of the previous run, so a handler slower than the interval no longer fires back-to-back; every background task registers its `AbortHandle` in `core::state::RuntimeState` (held in Lua app_data) via `track`/`track_auto`. `RuntimeState` also carries `on_shutdown` resource hooks, the `rt.on_error` handler, and `report_error` for background failures.
 - Lifecycle: when the script/task ends (success or error), `Context::finish` runs `RuntimeState::shutdown()` — shutdown hooks run first (mqtt disconnect, mysql pool close), then remaining background tasks are aborted. Resource-holding modules register cleanup via `state.on_shutdown(...)`, never relying on Drop.
+- mqtt event loop auto-reconnects: connection errors are reported via `report_error` (source `mqtt`) and retried after `RECONNECT_DELAY` (2s); after a reconnect (ConnAck following an error) the `connect` topics are re-subscribed, since clean_session drops broker-side subscriptions. `Mqtt.generation` is bumped on connect/close so a closing loop only tears down its own connection; `publish` while disconnected buffers into the rumqttc request queue (10) instead of erroring.
 - Concurrency semantics: one Lua VM = cooperative scheduling; all Lua calls serialize through the VM lock, so a long synchronous loop in a handler stalls all timers/mqtt callbacks. `task.new` (4th arg) and `rt.schedule` (3rd arg) accept a per-handler timeout in ms.
 
 ## Key Directories
@@ -37,8 +38,8 @@ rua run/ls:        src/main.rs → project::enter_project() → Context → proj
 ```bash
 cargo run -- lua examples/task.lua    # run a script (mqtt/mysql examples need live services)
 cargo check                           # fast compile gate
-cargo test                            # all 23 inline tests, no external services
-cargo test module::file::test::test_read_zip   # single test: module::<file>::<testmod>::<fn>
+cargo test                            # all 30 inline tests, no external services
+cargo test module::archive::test::test_read_zip   # single test: module::<file>::<testmod>::<fn>
 cargo clippy                          # no repo config; defaults apply
 cargo fmt                             # defaults apply
 ```
@@ -101,10 +102,10 @@ Two deliberate shapes to keep (do not "fix" them): `util` is an intentional grab
 
 ## Testing & QA
 
-- Tests are inline `#[cfg(test)]` modules in: `cache.rs`, `archive.rs` (5, `#[tokio::test]`), `list.rs`, `log.rs`, `project.rs` (4), `serde.rs`, `str.rs`, `task.rs` (5, `#[tokio::test]`), `util.rs`, plus `mqtt.rs` (offline error paths) and `mysql.rs` (`bind_params`). All self-contained; `mqtt.rs`/`mysql.rs` need live services for the happy paths. Use `crate::module::testing::lua_with::<XModule>()` for module unit tests. `src/contract_tests.rs` compile-checks every `examples/*.lua` and asserts its `require` names are registered modules — update examples whenever a module API changes.
+- Tests are inline `#[cfg(test)]` modules in: `cache.rs`, `archive.rs` (5, `#[tokio::test]`), `cmd.rs` (2), `ext.rs`, `http.rs` (offline error paths), `list.rs`, `log.rs`, `mqtt.rs` (2: offline error paths + fake-broker reconnect), `mysql.rs` (`bind_params`), `project.rs` (4), `rt.rs` (offline error paths), `serde.rs`, `str.rs`, `task.rs` (6, `#[tokio::test]`), `util.rs`. All self-contained; only `mysql.rs`'s happy path needs a live service. Use `crate::module::testing::lua_with::<XModule>()` for module unit tests. `src/contract_tests.rs` compile-checks every `examples/*.lua` and asserts its `require` names are registered modules — update examples whenever a module API changes.
 - No `tests/` integration dir, no `[dev-dependencies]` (tests reuse regular deps).
 - Pattern in tests: `let lua = crate::module::testing::lua_with::<XModule>();` then execute Lua strings via the shared instance.
-- `mqtt.rs`, `mysql.rs`, `http.rs`, `geo.rs`, `cmd.rs`, `rt.rs` have no tests (need live services or are thin wrappers).
+- `geo.rs` has no tests (geodesic math would need reference values; the rest of the module is a thin wrapper).
 
 # Discuss Before Diverging
 

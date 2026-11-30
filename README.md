@@ -28,13 +28,13 @@ rua run             # 执行任务（无任务名执行 default）；rua ls 列�
 | 模块 | 说明 |
 |---|---|
 | `cache` | 进程内 KV 缓存：get / set / del / has / keys / len / clear |
-| `task` | 任务调度：once 用 `run`，loop / delay 用 `start`，支持参数、`repeat_run`、`:stop()` 取消、可选 handler 超时 |
+| `task` | 任务调度：once 用 `run`，loop / delay 用 `start`，支持参数、`repeat_run`、`:stop()` 取消、可选 handler 超时；间隔从上次运行结束起算，handler 慢于间隔也不会背靠背连发 |
 | `rt` | 定时执行 `schedule`（返回句柄 `:stop()`，可选超时）、单次执行脚本/函数 `execute`、加载脚本为函数、后台错误钩子 `on_error`、等待 Ctrl+C（`wait_ctrl_c`） |
 | `cmd` | 外部进程：`exec`（等待并捕获输出）、`run`（等待并实时透传输出）、`output`（返回 code / stdout / stderr，非零不报错）、`spawn`（后台执行，返回句柄 `pid / wait / kill / exit_code`）；`cmd.new(prog)` 构造器：`arg / args / cwd / env` + `exec / run / spawn / output` |
 | `file` | 文件读写删、目录操作 |
 | `archive` | tar.gz / zip 读取解包：`read_tar_gz` / `read_zip`，单文件提取与整体解压 |
 | `http` | GET / POST(json/form) / multipart 表单 / 通用 request（自定义 method、headers、body）/ 流式下载 |
-| `mqtt` | rumqttc 客户端：init（可选 QoS）/ connect / publish / close，消息回调分发 |
+| `mqtt` | rumqttc 客户端：init（可选 QoS）/ connect / publish / close，消息回调分发，断线自动重连 |
 | `mysql` | sqlx 连接池：query / execute / transaction，支持 `?` 参数绑定，防 SQL 注入 |
 | `geo` | 地理计算：geodesic 距离、方位角、目的地坐标 |
 | `log` | 带本地时间戳的彩色日志：trace / debug / info / warn / error，任意个数、类型参数（table 输出 JSON）；`set_level` / `get_level` 级别过滤；`set_file` 同时追加到文件；`set_time_format` 时间格式（默认 `yyyy-MM-dd HH:mm:ss`）；`log.new(name)` 带前缀、可独立设级别的 logger |
@@ -101,7 +101,7 @@ impl LuaModule for MyModule {
 ### 设计规范（强制）
 
 - **异步优先**：涉及 IO / 网络 / 锁 / sleep / 可能阻塞的函数一律 `create_async_function`；仅纯 CPU、确定瞬时的操作允许 `create_function`（`serde` / `str` / `geo` / `list` / `log` / 构造器 / `util.*`）。
-- **UserData 判定**：构造器返回、脚本会持续调用的"句柄"用 userdata + 方法（`task.new` / `list.new` / `http.form_data`）；无状态服务用模块表函数（`mqtt.init` / `file.*`）。
+- **UserData 判定**：构造器返回、脚本会持续调用的"句柄"用 userdata + 方法（`task.new` / `list.new` / `http.multipart`）；无状态服务用模块表函数（`mqtt.init` / `file.*`）。
 - **后台任务**：所有 `tokio::spawn` 必须登记进 `RuntimeState`，被吞掉的失败必须走 `report_error`；持有资源的模块在 `on_shutdown` 注册清理。
 - 完整规则与判定表见 [AGENTS.md](AGENTS.md) 的 *Module Design Rules*。
 
