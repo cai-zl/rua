@@ -185,7 +185,15 @@ local p = geo.point(x, y)                -- p.x / p.y readable and writable
 geo.distance(a, b) geo.bearing(a, b) geo.destination(a, bearing, dist)
 
 local log = require("log")
-log.info(msg) log.debug(msg) log.warn(msg) log.error(msg)
+log.trace(...) log.debug(...) log.info(...) log.warn(...) log.error(...)
+                            -- any number of args of any type; space-joined; tables as JSON
+log.set_level("warn")       -- filter below threshold (default "trace" = log everything)
+log.get_level()             -- -> "trace"|"debug"|"info"|"warn"|"error"
+log.set_file("run.log")     -- also append uncolored lines to a file (append mode); nil closes
+log.set_time_format(fmt)    -- chrono strftime, default "%Y-%m-%d %H:%M:%S"; nil resets
+local l = log.new("http")   -- named logger: "[http]" prefix on lines
+l:info(...)                 -- same five level methods
+l:set_level("error")        -- per-logger threshold; nil follows the global level
 
 local util = require("util")
 util.sleep(ms) util.uuid() util.timestamp_ms() util.now()   -- "YYYY-MM-DD HH:MM:SS"

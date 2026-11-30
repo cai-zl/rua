@@ -37,7 +37,7 @@ rua run             # 执行任务（无任务名执行 default）；rua ls 列�
 | `mqtt` | rumqttc 客户端：init（可选 QoS）/ connect / publish / close，消息回调分发 |
 | `mysql` | sqlx 连接池：query / execute / transaction，支持 `?` 参数绑定，防 SQL 注入 |
 | `geo` | 地理计算：geodesic 距离、方位角、目的地坐标 |
-| `log` | 带本地时间戳的彩色日志：info / debug / warn / error |
+| `log` | 带本地时间戳的彩色日志：trace / debug / info / warn / error，任意个数、类型参数（table 输出 JSON）；`set_level` / `get_level` 级别过滤；`set_file` 同时追加到文件；`set_time_format` 时间格式（默认 `yyyy-MM-dd HH:mm:ss`）；`log.new(name)` 带前缀、可独立设级别的 logger |
 | `serde` | table ↔ JSON、table ↔ XML（`@key` 属性、`#text` 文本、数组为重复元素）：to_json / from_json / to_xml / from_xml |
 | `str` | split / trim 系列 / starts_with / ends_with |
 | `list` | Lua 列表（1 基索引）：push / pop / get / set / insert / remove / clear / to_table |
