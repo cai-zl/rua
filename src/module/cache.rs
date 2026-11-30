@@ -118,7 +118,6 @@ impl LuaModule for CacheModule {
 
 #[cfg(test)]
 mod test {
-    
 
     use crate::module::cache::CacheModule;
     use crate::module::testing;

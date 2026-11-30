@@ -56,17 +56,16 @@ impl CmdModule {
         let report_state = state.clone();
         let handle = tokio::spawn(async move {
             if let Err(e) = child.wait().await {
-                report_state.report_error("command spawn", &format!("{e}")).await;
+                report_state
+                    .report_error("command spawn", &format!("{e}"))
+                    .await;
             }
         });
         state.track_auto(handle.abort_handle());
         Ok(())
     }
 
-    async fn lua_exec(
-        _lua: Lua,
-        (cmd, args): (String, LuaVariadic<String>),
-    ) -> LuaResult<String> {
+    async fn lua_exec(_lua: Lua, (cmd, args): (String, LuaVariadic<String>)) -> LuaResult<String> {
         Self::exec((cmd, args)).await
     }
 }

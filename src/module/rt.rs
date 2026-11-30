@@ -1,11 +1,11 @@
 use std::path::Path;
 
-use mlua::prelude::*;
 use mlua::AnyUserData;
+use mlua::prelude::*;
 
 use crate::core::state::RuntimeState;
-use crate::module::task::TaskModule;
 use crate::module::LuaModule;
+use crate::module::task::TaskModule;
 
 pub struct RtModule;
 

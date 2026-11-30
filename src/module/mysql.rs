@@ -5,9 +5,7 @@ use chrono::{DateTime, NaiveDate, NaiveDateTime, NaiveTime, Utc};
 use mlua::prelude::*;
 use sqlx::Arguments;
 use sqlx::mysql::MySqlArguments;
-use sqlx::{
-    Column, MySql, MySqlPool, Pool, Row, TypeInfo, mysql::MySqlRow, pool::PoolConnection,
-};
+use sqlx::{Column, MySql, MySqlPool, Pool, Row, TypeInfo, mysql::MySqlRow, pool::PoolConnection};
 use tokio::sync::RwLock;
 
 use crate::core::state::RuntimeState;

@@ -108,7 +108,10 @@ impl ProjectModule {
             anyhow::bail!("module `{name}` is always available in a project");
         }
         if !module::is_builtin(name) {
-            anyhow::bail!("unknown module `{name}`; available: {}", Self::dependables());
+            anyhow::bail!(
+                "unknown module `{name}`; available: {}",
+                Self::dependables()
+            );
         }
         let manifest = Self::enter_project()?;
         if Self::append_dep(&manifest, name)? {

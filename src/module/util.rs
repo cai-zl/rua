@@ -78,10 +78,9 @@ impl LuaModule for UtilModule {
 
 #[cfg(test)]
 mod test {
-    
 
-    use crate::module::util::UtilModule;
     use crate::module::testing;
+    use crate::module::util::UtilModule;
 
     #[test]
     fn test() {

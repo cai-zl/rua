@@ -64,7 +64,10 @@ impl RuntimeState {
         let handler = self.on_error.lock().unwrap().clone();
         match handler {
             Some(f) => {
-                if let Err(e) = f.call_async::<()>((source.to_string(), err.to_string())).await {
+                if let Err(e) = f
+                    .call_async::<()>((source.to_string(), err.to_string()))
+                    .await
+                {
                     println!("{source} error: {err} (error handler failed: {e})");
                 }
             }

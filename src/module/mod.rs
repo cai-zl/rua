@@ -32,9 +32,9 @@ mod task;
 mod util;
 
 use self::{
-    archive::ArchiveModule, cache::CacheModule, cmd::CmdModule, ext::ExtModule,
-    file::FileModule, geo::GeoModule, http::HttpModule, list::ListModule, log::LogModule,
-    mqtt::MqttModule, mysql::MySqlModule, project::ProjectModule, rt::RtModule, serde::SerdeModule, str::StrModule,
+    archive::ArchiveModule, cache::CacheModule, cmd::CmdModule, ext::ExtModule, file::FileModule,
+    geo::GeoModule, http::HttpModule, list::ListModule, log::LogModule, mqtt::MqttModule,
+    mysql::MySqlModule, project::ProjectModule, rt::RtModule, serde::SerdeModule, str::StrModule,
     task::TaskModule, util::UtilModule,
 };
 

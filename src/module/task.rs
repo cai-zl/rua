@@ -151,7 +151,11 @@ impl TaskModule {
     }
 
     /// loop/delay 任务启动后台调度
-    pub(crate) fn start(&mut self, state: &Arc<RuntimeState>, args: Option<LuaTable>) -> LuaResult<()> {
+    pub(crate) fn start(
+        &mut self,
+        state: &Arc<RuntimeState>,
+        args: Option<LuaTable>,
+    ) -> LuaResult<()> {
         let interval = self.interval.unwrap_or(0);
         if interval == 0 {
             return Err(mlua::Error::RuntimeError(
@@ -279,10 +283,10 @@ mod task_test {
 
     use mlua::prelude::*;
 
-    use crate::module::testing;
-    use crate::module::task::TaskModule;
-    use crate::module::util::UtilModule;
     use crate::module::LuaModule;
+    use crate::module::task::TaskModule;
+    use crate::module::testing;
+    use crate::module::util::UtilModule;
 
     async fn global_count(lua: &Lua) -> i64 {
         lua.globals().get("count").unwrap()

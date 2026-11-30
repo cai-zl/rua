@@ -137,10 +137,13 @@ impl LuaUserData for TarUserData {
             let data = this.data.clone();
             off_thread(move || TarUserData { data }.len()).await
         });
-        methods.add_async_method("save", |_, this, (name, path): (String, String)| async move {
-            let data = this.data.clone();
-            off_thread(move || TarUserData { data }.save(name, path)).await
-        });
+        methods.add_async_method(
+            "save",
+            |_, this, (name, path): (String, String)| async move {
+                let data = this.data.clone();
+                off_thread(move || TarUserData { data }.save(name, path)).await
+            },
+        );
         methods.add_async_method("read_string", |_, this, name: String| async move {
             let data = this.data.clone();
             off_thread(move || TarUserData { data }.read_string(name)).await
@@ -242,10 +245,13 @@ impl LuaUserData for ZipUserData {
             let archive = this.archive.clone();
             off_thread(move || ZipUserData { archive }.len()).await
         });
-        methods.add_async_method("save", |_, this, (name, path): (String, String)| async move {
-            let archive = this.archive.clone();
-            off_thread(move || ZipUserData { archive }.save(name, path)).await
-        });
+        methods.add_async_method(
+            "save",
+            |_, this, (name, path): (String, String)| async move {
+                let archive = this.archive.clone();
+                off_thread(move || ZipUserData { archive }.save(name, path)).await
+            },
+        );
         methods.add_async_method("read_string", |_, this, name: String| async move {
             let archive = this.archive.clone();
             off_thread(move || ZipUserData { archive }.read_string(name)).await

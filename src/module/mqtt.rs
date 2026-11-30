@@ -107,7 +107,11 @@ impl MqttModule {
                 {
                     // payload 按 UTF-8 文本处理, 非 UTF-8 字节被替换为 U+FFFD
                     let payload = String::from_utf8_lossy(&v.payload);
-                    if tx.send(MqttMessage::new(v.topic, payload.to_string())).await.is_err() {
+                    if tx
+                        .send(MqttMessage::new(v.topic, payload.to_string()))
+                        .await
+                        .is_err()
+                    {
                         break;
                     }
                 }
@@ -291,7 +295,6 @@ impl Mqtt {
 
 #[cfg(test)]
 mod test {
-    
 
     use crate::module::mqtt::MqttModule;
     use crate::module::testing;

@@ -1,11 +1,11 @@
-use std::{future::Future, path::Path};
 use std::sync::Arc;
+use std::{future::Future, path::Path};
 
 use mlua::Lua;
 
 use crate::core::state::RuntimeState;
-use crate::module::{self, LuaModule};
 use crate::module::project::ProjectModule;
+use crate::module::{self, LuaModule};
 
 pub struct Context {
     pub lua: &'static Lua,
