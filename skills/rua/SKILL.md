@@ -9,6 +9,7 @@ description: >
   .lua that runs on rua.
 argument-hint: "[project/]main.lua"
 ---
+
 # Building projects with rua
 
 `rua` is one self-contained binary: Lua 5.4 plus 16 built-in modules
