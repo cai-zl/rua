@@ -3,6 +3,7 @@ local cache = require("cache")
 -- 设置缓存
 cache.set("foo", 1)
 cache.set("bar", "hello")
+cache.set("tmp", "x", 60000)  -- 第3个可选参数为 TTL(ms), 到期后 get/has 视作不存在
 -- 1
 print(cache.get("foo"))
 -- 删除缓存

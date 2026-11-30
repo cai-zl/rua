@@ -14,6 +14,7 @@ pub struct RuntimeState {
     tasks: Mutex<Vec<(String, AbortHandle)>>,
     on_error: Mutex<Option<LuaFunction>>,
     shutdowns: Mutex<Vec<ShutdownFn>>,
+    lua_shutdowns: Mutex<Vec<LuaFunction>>,
     next_id: AtomicU64,
 }
 
@@ -23,6 +24,7 @@ impl RuntimeState {
             tasks: Mutex::new(Vec::new()),
             on_error: Mutex::new(None),
             shutdowns: Mutex::new(Vec::new()),
+            lua_shutdowns: Mutex::new(Vec::new()),
             next_id: AtomicU64::new(1),
         }
     }
@@ -55,6 +57,11 @@ impl RuntimeState {
         self.shutdowns.lock().unwrap().push(f);
     }
 
+    /// 登记 rt.on_shutdown 的 Lua 清理钩子; shutdown 时按注册倒序执行
+    pub fn on_lua_shutdown(&self, f: LuaFunction) {
+        self.lua_shutdowns.lock().unwrap().push(f);
+    }
+
     pub fn set_error_handler(&self, f: LuaFunction) {
         *self.on_error.lock().unwrap() = Some(f);
     }
@@ -75,8 +82,14 @@ impl RuntimeState {
         }
     }
 
-    /// 优雅停机: 先执行资源关闭 (断开连接), 再中止剩余后台任务
+    /// 优雅停机: 先执行 Lua 清理钩子 (此时 mqtt/mysql 等资源仍可用), 再关闭资源, 最后中止剩余后台任务
     pub async fn shutdown(&self) {
+        let hooks: Vec<LuaFunction> = std::mem::take(&mut *self.lua_shutdowns.lock().unwrap());
+        for f in hooks.into_iter().rev() {
+            if let Err(e) = f.call_async::<()>(()).await {
+                self.report_error("shutdown", &e.to_string()).await;
+            }
+        }
         let fns: Vec<ShutdownFn> = std::mem::take(&mut *self.shutdowns.lock().unwrap());
         for f in fns {
             f().await;

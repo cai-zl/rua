@@ -47,6 +47,8 @@ impl Cmd {
             command.current_dir(cwd);
         }
         command.envs(&self.env);
+        // 脚本结束 abort 后台任务时连带终止子进程, 否则成为孤儿进程
+        command.kill_on_drop(true);
         command
     }
 
@@ -118,6 +120,17 @@ impl Cmd {
         let report_state = state.clone();
         let task_exit = exit_tx.clone();
         let task_kill = kill.clone();
+        // 脚本结束/rt.exit 时终止尚未退出的子进程并等退出码落地, 否则 abort 中断记录任务, wait 永远拿不到状态
+        let hook_kill = kill.clone();
+        let hook_exit = exit_rx.clone();
+        state.on_shutdown(Box::new(move || {
+            let kill = hook_kill.clone();
+            let mut exit = hook_exit.clone();
+            Box::pin(async move {
+                kill.notify_one();
+                let _ = exit.wait_for(|code| code.is_some()).await;
+            })
+        }));
         let handle = tokio::spawn(async move {
             let status = tokio::select! {
                 r = child.wait() => r,
@@ -265,6 +278,7 @@ impl LuaModule for CmdModule {
 mod cmd_test {
     use mlua::prelude::*;
 
+    use crate::core::state::RuntimeState;
     use crate::module::cmd::CmdModule;
     use crate::module::testing;
 
@@ -372,5 +386,24 @@ mod cmd_test {
         .exec_async()
         .await
         .unwrap();
+    }
+
+    #[tokio::test]
+    async fn spawn_killed_on_shutdown() {
+        let lua = testing::lua_with::<CmdModule>();
+        set_shell_globals(lua, "");
+        lua.load(
+            r#"
+            local cmd = require('cmd')
+            spawn_h = cmd.spawn(PROG, false, PRE, SLEEP)
+            "#,
+        )
+        .exec()
+        .unwrap();
+        RuntimeState::get(lua).shutdown().await;
+        lua.load("assert(spawn_h:wait(5000) ~= 0)")
+            .exec_async()
+            .await
+            .unwrap();
     }
 }

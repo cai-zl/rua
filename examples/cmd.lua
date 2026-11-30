@@ -17,7 +17,7 @@ print(c:exec())
 c:run()
 print(c:output().stdout)
 
--- 后台执行: spawn 立即返回句柄 (输出继承终端, 传 false 静默)
+-- 后台执行: spawn 立即返回句柄 (输出继承终端, 传 false 静默); 脚本结束时尚未退出的子进程会被终止
 local h = c:spawn(false)
 print(h:pid())
 print(h:wait(5000))   -- 退出码 (非零不报错); 超时报错

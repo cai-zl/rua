@@ -1,7 +1,7 @@
 use std::sync::Arc;
 use std::{future::Future, path::Path};
 
-use mlua::Lua;
+use mlua::{Lua, prelude::LuaTable};
 
 use crate::core::state::RuntimeState;
 use crate::module::project::ProjectModule;
@@ -24,9 +24,9 @@ impl Context {
         Self { lua }
     }
 
-    /// rua lua <script>: 无清单, 启动时全量注册所有内置模块
-    pub async fn run_script(&self, script: &Path) -> anyhow::Result<()> {
-        self.finish(self.run(script)).await
+    /// rua lua <script> [args]: 无清单, 启动时全量注册所有内置模块
+    pub async fn run_script(&self, script: &Path, args: &[String]) -> anyhow::Result<()> {
+        self.finish(self.run(script, args)).await
     }
 
     /// 加载 rua.lua, 按定义顺序打印其中的任务
@@ -53,8 +53,22 @@ impl Context {
         .await
     }
 
-    async fn run(&self, script: &Path) -> anyhow::Result<()> {
+    async fn run(&self, script: &Path, args: &[String]) -> anyhow::Result<()> {
         module::register_module(self.lua)?;
+        // 脚本参数: arg[0] 为脚本路径(命令行原样), arg[1..] 为命令行参数
+        let arg = self.lua.create_table()?;
+        arg.set(0, script.to_string_lossy().to_string())?;
+        for (i, a) in args.iter().enumerate() {
+            arg.set(i + 1, a.as_str())?;
+        }
+        self.lua.globals().set("arg", arg)?;
+        // require 优先按脚本目录查找: 多文件脚本换目录运行也能找到自己的模块
+        if let Some(dir) = script.parent().filter(|d| !d.as_os_str().is_empty()) {
+            let dir = dir.to_string_lossy().replace('\\', "/");
+            let package: LuaTable = self.lua.globals().get("package")?;
+            let path: String = package.get("path")?;
+            package.set("path", format!("{dir}/?.lua;{dir}/?/init.lua;{path}"))?;
+        }
         self.lua.load(script).exec_async().await?;
         Ok(())
     }

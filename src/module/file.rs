@@ -13,6 +13,31 @@ impl FileModule {
         Ok(fs::read_to_string(&path).await?)
     }
 
+    /// 二进制读取, 返回字节串
+    async fn read_bytes(lua: Lua, path: String) -> LuaResult<LuaString> {
+        Ok(lua.create_string(fs::read(&path).await?)?)
+    }
+
+    async fn write_bytes(_lua: Lua, (path, bytes): (String, LuaString)) -> LuaResult<()> {
+        Ok(fs::write(path, bytes.as_bytes()).await?)
+    }
+
+    /// 元信息 { size, is_file, is_dir, modified_ms }; 路径不存在原样报错
+    async fn metadata(_lua: Lua, path: String) -> LuaResult<LuaTable> {
+        let m = fs::metadata(&path).await?;
+        let t = _lua.create_table()?;
+        t.set("size", m.len() as i64)?;
+        t.set("is_file", m.is_file())?;
+        t.set("is_dir", m.is_dir())?;
+        let modified_ms = m
+            .modified()?
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(|_| LuaError::RuntimeError("modified time not available".to_string()))?
+            .as_millis() as i64;
+        t.set("modified_ms", modified_ms)?;
+        Ok(t)
+    }
+
     async fn remove_file(_lua: Lua, file: String) -> LuaResult<()> {
         Ok(fs::remove_file(file).await?)
     }
@@ -108,6 +133,9 @@ impl LuaModule for FileModule {
         module.set("copy", lua.create_async_function(Self::copy)?)?;
         module.set("rename", lua.create_async_function(Self::rename)?)?;
         module.set("read_string", lua.create_async_function(Self::read_string)?)?;
+        module.set("read_bytes", lua.create_async_function(Self::read_bytes)?)?;
+        module.set("write_bytes", lua.create_async_function(Self::write_bytes)?)?;
+        module.set("metadata", lua.create_async_function(Self::metadata)?)?;
         module.set("remove_file", lua.create_async_function(Self::remove_file)?)?;
         module.set("remove_dir", lua.create_async_function(Self::remove_dir)?)?;
         module.set(

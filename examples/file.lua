@@ -1,6 +1,8 @@
 local file = require("file")
 
 file.write_string("foo.txt", "foo")
+-- 二进制读取, 返回字节串
+print(file.read_bytes("foo.txt"))
 
 print("foo.txt content: " .. file.read_string("foo.txt"))
 
@@ -18,6 +20,9 @@ end
 file.write_string("bar/bar.txt", "bar")
 
 print("bar/bar.txt content: " .. file.read_string("bar/bar.txt"))
+-- 元信息: size / is_file / is_dir / modified_ms (路径不存在报错)
+local m = file.metadata("bar/bar.txt")
+print("size:", m.size, "is_file:", m.is_file, "modified_ms:", m.modified_ms)
 -- 只能删除空文件夹
 -- file.remove_dir("bar")
 -- 删除整个文件夹

@@ -22,5 +22,13 @@ local encoded = util.base64_encode("hello")
 print(encoded)
 print(util.base64_decode(encoded))
 
+-- 时间格式化与解析 (本地时间; fmt 缺省 "%Y-%m-%d %H:%M:%S")
+print(util.format_time(0, "%Y/%m/%d %H:%M:%S"))
+print(util.parse_time("2026-01-02 03:04:05"))
+-- 哈希 (小写十六进制)
+print(util.md5("abc"))
+print(util.sha256("abc"))
+print(util.hmac_sha256("key", "abc"))
+
 -- 当前工作目录
 print(util.cwd())

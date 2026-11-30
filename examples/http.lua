@@ -1,8 +1,8 @@
 local http = require("http")
 local serde = require("serde")
 
--- GET
-local res = http.get("https://httpbin.org/get")
+-- GET, 第2个可选参数为 query 表 (自动 URL 编码); res.bytes 为原始响应体 (二进制安全), res.text 为 UTF-8 文本
+local res = http.get("https://httpbin.org/get", { q = "x y" })
 print(res.status_code)
 print(res.text)
 

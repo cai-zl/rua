@@ -32,5 +32,15 @@ f()
 --     print("background error [" .. source .. "]: " .. err)
 -- end)
 
--- 等待 ctrl+c 信号结束
+-- 并发执行再汇总: spawn 立即返回句柄, fn 在后台运行; :wait 返回 fn 的返回值 (可选超时 ms), :stop 中止
+local util = require("util")
+local a = rt.spawn(function() util.sleep(100) return "a" end)
+local b = rt.spawn(function() util.sleep(100) return "b" end)
+print(a:wait(), b:wait())
+
+-- 退出前清理 (注册倒序), 在 mqtt 断开 / 连接池关闭之前执行
+-- rt.on_shutdown(function() print("bye") end)
+-- 以退出码结束: 先跑 on_shutdown 与资源关闭; 不要用 os.exit (跳过这些)
+-- rt.exit(0)
+-- 等待 ctrl+c 信号结束; Unix 下 SIGTERM 同样结束等待
 rt.wait_ctrl_c()

@@ -10,7 +10,7 @@ pub mod module;
 mod contract_tests;
 
 const USAGE: &str = "usage:
-  rua lua <script.lua>          run a lua script with all built-in modules
+  rua lua <script.lua> [args...]   run a lua script with all built-in modules
   rua new <name>                create <name>/ with rua.lua and src/main.lua
   rua add [<module>]            add project.dep(<module>) to rua.lua; no name: list modules
   rua run [<task>] [args...]    run a task defined in rua.lua (no name: task `default`)
@@ -23,8 +23,8 @@ async fn main() -> anyhow::Result<()> {
     match names.as_slice() {
         [] | ["-h" | "--help" | "help"] => println!("{}", USAGE),
         ["-V" | "--version"] => println!("rua {}", env!("CARGO_PKG_VERSION")),
-        ["lua", script] => Context::new().run_script(Path::new(script)).await?,
-        ["lua", ..] => anyhow::bail!("usage: rua lua <script>"),
+        ["lua", script, ..] => Context::new().run_script(Path::new(script), &args[2..]).await?,
+        ["lua", ..] => anyhow::bail!("usage: rua lua <script> [args...]"),
         ["new", name] => ProjectModule::scaffold(name)?,
         ["new", ..] => anyhow::bail!("usage: rua new <name>"),
         ["add"] => println!("{}", ProjectModule::dependables()),

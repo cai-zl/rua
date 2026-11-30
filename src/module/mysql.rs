@@ -98,6 +98,24 @@ impl MySqlModule {
         Ok(r.rows_affected())
     }
 
+    /// 与 execute 相同的参数绑定, 返回 last_insert_id
+    async fn insert(&self, sql: String, params: LuaVariadic<LuaValue>) -> anyhow::Result<i64> {
+        let args = Self::bind_params(params)?;
+        let pool = self
+            .pool
+            .read()
+            .await
+            .inner
+            .clone()
+            .ok_or_else(|| anyhow::anyhow!("database not connected."))?;
+        let r = sqlx::query_with(&sql, args)
+            .execute(&pool)
+            .await
+            .context("mysql execute failed")?;
+        i64::try_from(r.last_insert_id())
+            .map_err(|_| anyhow::anyhow!("last insert id out of range"))
+    }
+
     /// 事务: 回调收到独占连接句柄 conn (conn:query/conn:execute);
     /// 回调返回 false 回滚并返回 false, 其余返回值提交并原样返回; 回调报错自动回滚
     async fn transaction(&self, callback: LuaFunction) -> LuaResult<LuaValue> {
@@ -332,6 +350,20 @@ impl LuaUserData for MysqlTxConnUserData {
                 Ok(r.rows_affected())
             },
         );
+        // 与 execute 相同的参数绑定, 返回 last_insert_id
+        methods.add_async_method_mut(
+            "insert",
+            |_lua, mut this, (sql, params): (String, LuaVariadic<LuaValue>)| async move {
+                let args = MySqlModule::bind_params(params)?;
+                let r = sqlx::query_with(&sql, args)
+                    .execute(&mut *this.conn)
+                    .await
+                    .context("mysql execute failed")?;
+                i64::try_from(r.last_insert_id()).map_err(|_| {
+                    mlua::Error::RuntimeError("last insert id out of range".to_string())
+                })
+            },
+        );
     }
 }
 
@@ -382,6 +414,16 @@ impl LuaModule for MySqlModule {
                 move |_lua, (sql, params): (String, LuaVariadic<LuaValue>)| {
                     let m = m.clone();
                     async move { Ok(m.execute(sql, params).await?) }
+                },
+            )?,
+        )?;
+        let m = module.clone();
+        api.set(
+            "insert",
+            lua.create_async_function(
+                move |_lua, (sql, params): (String, LuaVariadic<LuaValue>)| {
+                    let m = m.clone();
+                    async move { Ok(m.insert(sql, params).await?) }
                 },
             )?,
         )?;

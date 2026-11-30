@@ -10,6 +10,7 @@ pub enum TaskType {
     Once,
     Loop,
     Delay,
+    Cron,
 }
 
 impl FromLua for TaskType {
@@ -24,8 +25,9 @@ impl FromLua for TaskType {
             "once" => Ok(Self::Once),
             "loop" => Ok(Self::Loop),
             "delay" => Ok(Self::Delay),
+            "cron" => Ok(Self::Cron),
             other => Err(mlua::Error::RuntimeError(format!(
-                "unknown task type `{other}`, expected once, loop or delay"
+                "unknown task type `{other}`, expected once, loop, delay or cron"
             ))),
         }
     }
@@ -35,20 +37,50 @@ pub struct TaskModule {
     r#type: TaskType,
     handler: LuaFunction,
     interval: Option<u64>,
-    /// handler 单次执行超时(ms); 仅对后台执行的 loop/delay 生效, 超时中断并上报 rt.on_error
+    /// cron 任务的调度表达式解析结果; 仅 TaskType::Cron 时存在
+    schedule: Option<cron::Schedule>,
+    /// handler 单次执行超时(ms); 仅对后台执行的 loop/delay/cron 生效, 超时中断并上报 rt.on_error
     timeout_ms: Option<u64>,
     abort: Option<tokio::task::AbortHandle>,
 }
 
 impl TaskModule {
     fn new(
-        _lua: &Lua,
-        (r#type, handler, interval, timeout_ms): (TaskType, LuaFunction, Option<u64>, Option<u64>),
+        lua: &Lua,
+        (r#type, handler, sched, timeout_ms): (TaskType, LuaFunction, Option<LuaValue>, Option<u64>),
     ) -> LuaResult<Self> {
+        let (interval, schedule) = match r#type {
+            TaskType::Once => (None, None),
+            TaskType::Loop | TaskType::Delay => (
+                match sched {
+                    Some(v) => Some(u64::from_lua(v, lua)?),
+                    None => None,
+                },
+                None,
+            ),
+            TaskType::Cron => {
+                let expr = match &sched {
+                    Some(LuaValue::String(s)) => s.to_str()?.to_string(),
+                    _ => {
+                        return Err(LuaError::RuntimeError(
+                            "cron task requires an expression".to_string(),
+                        ));
+                    }
+                };
+                // 5 段 (分 时 日 月 周) 补秒位; cron crate 要求秒在最前
+                let expr =
+                    if expr.split_whitespace().count() == 5 { format!("0 {expr}") } else { expr };
+                let schedule = expr.parse::<cron::Schedule>().map_err(|e| {
+                    LuaError::RuntimeError(format!("invalid cron expression `{expr}`: {e}"))
+                })?;
+                (None, Some(schedule))
+            }
+        };
         Ok(Self {
             r#type,
             handler,
             interval,
+            schedule,
             timeout_ms,
             abort: None,
         })
@@ -122,6 +154,31 @@ impl TaskModule {
         handle.abort_handle()
     }
 
+    /// cron 调度: 上次运行结束后才取"现在"之后的下一个时间点, 错过的时刻不补跑
+    fn spawn_cron(
+        state: &Arc<RuntimeState>,
+        handler: LuaFunction,
+        schedule: cron::Schedule,
+        timeout_ms: Option<u64>,
+        args: Option<LuaTable>,
+    ) -> tokio::task::AbortHandle {
+        let task_state = state.clone();
+        let handle = tokio::spawn(async move {
+            loop {
+                let Some(next) = schedule.upcoming(chrono::Local).next() else {
+                    break;
+                };
+                let wait = (next - chrono::Local::now()).to_std().unwrap_or_default();
+                tokio::time::sleep(wait).await;
+                if !Self::tick(&task_state, &handler, timeout_ms, args.clone()).await {
+                    break;
+                }
+            }
+        });
+        state.track_auto(handle.abort_handle());
+        handle.abort_handle()
+    }
+
     /// 换掉旧的 AbortHandle 并中止旧循环, 避免重复 run()/repeat_run() 产生无法 stop 的孤儿任务
     fn replace_abort(&mut self, handle: tokio::task::AbortHandle) {
         if let Some(prev) = self.abort.replace(handle) {
@@ -137,45 +194,56 @@ impl TaskModule {
                 Ok(())
             }
             _ => Err(mlua::Error::RuntimeError(
-                "run is only for once tasks, use start() for loop/delay tasks".to_string(),
+                "run is only for once tasks, use start() for loop/delay/cron tasks".to_string(),
             )),
         }
     }
 
-    /// loop/delay 任务启动后台调度
+    /// loop/delay/cron 任务启动后台调度
     pub(crate) fn start(
         &mut self,
         state: &Arc<RuntimeState>,
         args: Option<LuaTable>,
     ) -> LuaResult<()> {
-        let interval = self.interval.unwrap_or(0);
-        if interval == 0 {
-            return Err(mlua::Error::RuntimeError(
-                "task interval cannot be empty".to_string(),
-            ));
-        }
         let handle = match self.r#type {
-            TaskType::Loop => Self::spawn_task(
+            TaskType::Loop | TaskType::Delay => {
+                let interval = self.interval.unwrap_or(0);
+                if interval == 0 {
+                    return Err(mlua::Error::RuntimeError(
+                        "task interval cannot be empty".to_string(),
+                    ));
+                }
+                match self.r#type {
+                    TaskType::Delay => Self::spawn_task(
+                        state,
+                        self.handler.clone(),
+                        interval,
+                        true,
+                        Some(1),
+                        self.timeout_ms,
+                        args,
+                    ),
+                    _ => Self::spawn_task(
+                        state,
+                        self.handler.clone(),
+                        interval,
+                        false,
+                        None,
+                        self.timeout_ms,
+                        args,
+                    ),
+                }
+            }
+            TaskType::Cron => Self::spawn_cron(
                 state,
                 self.handler.clone(),
-                interval,
-                false,
-                None,
-                self.timeout_ms,
-                args,
-            ),
-            TaskType::Delay => Self::spawn_task(
-                state,
-                self.handler.clone(),
-                interval,
-                true,
-                Some(1),
+                self.schedule.clone().expect("cron task has a schedule"),
                 self.timeout_ms,
                 args,
             ),
             TaskType::Once => {
                 return Err(mlua::Error::RuntimeError(
-                    "start is only for loop/delay tasks, use run() for once tasks".to_string(),
+                    "start is only for loop/delay/cron tasks, use run() for once tasks".to_string(),
                 ));
             }
         };
@@ -226,6 +294,7 @@ impl TaskModule {
             r#type: TaskType::Loop,
             handler,
             interval: Some(interval),
+            schedule: None,
             timeout_ms,
             abort: None,
         }
@@ -273,6 +342,7 @@ impl LuaModule for TaskModule {
 mod task_test {
     use std::time::Duration;
 
+    use mlua::AnyUserData;
     use mlua::prelude::*;
 
     use crate::module::LuaModule;
@@ -405,5 +475,34 @@ mod task_test {
             let cur: i64 = stamps.get(i).unwrap();
             assert!(cur - prev >= 160, "gap between runs {}ms", cur - prev);
         }
+    }
+
+    #[tokio::test]
+    async fn cron_test() {
+        let lua = testing::lua_with::<TaskModule>();
+        lua.load(
+            r#"
+        count = 0
+        -- '* * * * * *' = 每秒
+        cron_h = require('task').new('cron', function() count = count + 1 end, '* * * * * *')
+        cron_h:start()
+        "#,
+        )
+        .exec()
+        .unwrap();
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        let h = lua.globals().get::<AnyUserData>("cron_h").unwrap();
+        h.call_method::<()>("stop", ()).unwrap();
+        assert!(global_count(lua).await >= 1);
+        // 非法表达式报错; 5 段表达式自动补秒位
+        let err = lua
+            .load("return require('task').new('cron', function() end, 'bad')")
+            .exec_async()
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("invalid cron expression"));
+        lua.load("require('task').new('cron', function() end, '*/5 * * * *')")
+            .exec()
+            .unwrap();
     }
 }

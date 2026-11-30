@@ -20,6 +20,34 @@ impl SerdeModule {
         }
     }
 
+    fn to_toml(_lua: &Lua, table: LuaTable) -> LuaResult<String> {
+        toml::to_string(&table)
+            .map_err(|e| LuaError::SerializeError(format!("table conversion to toml error: {e}")))
+    }
+
+    fn from_toml(lua: &Lua, s: String) -> LuaResult<LuaValue> {
+        match toml::from_str::<Value>(&s) {
+            Ok(v) => Ok(lua.to_value(&v)?),
+            Err(e) => Err(LuaError::SerializeError(format!(
+                "toml conversion to table error: {e}"
+            ))),
+        }
+    }
+
+    fn to_yaml(_lua: &Lua, table: LuaTable) -> LuaResult<String> {
+        serde_yaml_ng::to_string(&table)
+            .map_err(|e| LuaError::SerializeError(format!("table conversion to yaml error: {e}")))
+    }
+
+    fn from_yaml(lua: &Lua, s: String) -> LuaResult<LuaValue> {
+        match serde_yaml_ng::from_str::<Value>(&s) {
+            Ok(v) => Ok(lua.to_value(&v)?),
+            Err(e) => Err(LuaError::SerializeError(format!(
+                "yaml conversion to table error: {e}"
+            ))),
+        }
+    }
+
     fn from_xml(lua: &Lua, xml: String) -> LuaResult<LuaTable> {
         XmlElement::xml_to_table(lua, &xml)
     }
@@ -109,6 +137,12 @@ impl LuaModule for SerdeModule {
         module.set("from_json", lua.create_function(SerdeModule::from_json)?)?;
         module.set("from_xml", lua.create_function(SerdeModule::from_xml)?)?;
         module.set("to_xml", lua.create_function(SerdeModule::to_xml)?)?;
+        module.set("to_toml", lua.create_function(SerdeModule::to_toml)?)?;
+        module.set("from_toml", lua.create_function(SerdeModule::from_toml)?)?;
+        module.set("to_yaml", lua.create_function(SerdeModule::to_yaml)?)?;
+        module.set("from_yaml", lua.create_function(SerdeModule::from_yaml)?)?;
+        // JSON null 解码为该值 (空指针 lightuserdata), 与 nil 不同: 比较用 == serde.null
+        module.set("null", LuaValue::NULL)?;
         lua.register_module(Self::NAME, module)?;
         Ok(())
     }
@@ -266,5 +300,25 @@ mod test {
         )
         .exec()?;
         Ok(())
+    }
+
+    #[test]
+    fn toml_yaml_test() {
+        let lua = testing::lua_with::<SerdeModule>();
+        lua.load(
+            r#"
+        local serde = require('serde')
+        local t = serde.from_toml(serde.to_toml({ name = "tom", age = 18 }))
+        assert(t.name == "tom" and t.age == 18)
+        assert(serde.to_toml({ name = "tom", age = 18 }):find("age = 18", 1, true))
+        -- 混合表 (数组 + 字符串键) 按 map 序列化: 纯数组才能保持数组形态
+        local y = serde.from_yaml(serde.to_yaml({ 1, 2 }))
+        assert(#y == 2 and y[1] == 1 and y[2] == 2)
+        local y2 = serde.from_yaml(serde.to_yaml({ k = "v" }))
+        assert(y2.k == "v")
+        "#,
+        )
+        .exec()
+        .unwrap();
     }
 }

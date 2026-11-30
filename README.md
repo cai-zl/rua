@@ -27,23 +27,24 @@ rua run             # 执行任务（无任务名执行 default）；rua ls 列�
 
 | 模块 | 说明 |
 |---|---|
-| `cache` | 进程内 KV 缓存：get / set / del / has / keys / len / clear |
-| `task` | 任务调度：once 用 `run`，loop / delay 用 `start`，支持参数、`repeat_run`、`:stop()` 取消、可选 handler 超时；间隔从上次运行结束起算，handler 慢于间隔也不会背靠背连发 |
-| `rt` | 定时执行 `schedule`（返回句柄 `:stop()`，可选超时）、单次执行脚本/函数 `execute`、加载脚本为函数、后台错误钩子 `on_error`、等待 Ctrl+C（`wait_ctrl_c`） |
+| `cache` | 进程内 KV 缓存：get / set / del / has / keys / len / clear；set 支持可选 TTL（过期惰性删除） |
+| `task` | 任务调度：once 用 `run`，loop / delay / cron 用 `start`，支持参数、`repeat_run`、`:stop()` 取消、可选 handler 超时；cron 任务支持表达式（5/6 段，按本地时间）；间隔从上次运行结束起算，handler 慢于间隔也不会背靠背连发 |
+| `rt` | 定时执行 `schedule`（返回句柄 `:stop()`，可选超时）、单次执行脚本/函数 `execute`、加载脚本为函数、后台错误钩子 `on_error`、等待 Ctrl+C（`wait_ctrl_c`）、并发执行 `spawn`（后台执行函数，句柄 `:wait` / `:stop`）、退出前钩子 `on_shutdown`、优雅退出 `exit`（可带退出码） |
 | `cmd` | 外部进程：`exec`（等待并捕获输出）、`run`（等待并实时透传输出）、`output`（返回 code / stdout / stderr，非零不报错）、`spawn`（后台执行，返回句柄 `pid / wait / kill / exit_code`）；`cmd.new(prog)` 构造器：`arg / args / cwd / env` + `exec / run / spawn / output` |
-| `file` | 文件读写删、目录操作 |
+| `file` | 文本与二进制读写（`read_bytes` / `write_bytes`）、元信息 `metadata`、读写删、目录操作 |
 | `archive` | tar.gz / zip 读取解包：`read_tar_gz` / `read_zip`，单文件提取与整体解压 |
-| `http` | GET / POST(json/form) / multipart 表单 / 通用 request（自定义 method、headers、body）/ 流式下载 |
-| `mqtt` | rumqttc 客户端：init（可选 QoS）/ connect / publish / close，消息回调分发，断线自动重连 |
-| `mysql` | sqlx 连接池：query / execute / transaction，支持 `?` 参数绑定，防 SQL 注入 |
+| `http` | GET（query 参数）/ POST(json/form) / multipart 表单 / 通用 request（自定义 method、query、headers、body）/ 流式下载；响应 `text`（UTF-8）与 `bytes`（二进制安全）；`serve` 内嵌 HTTP 服务器（接收 webhook） |
+| `mqtt` | rumqttc 客户端：init（可选 QoS / TLS）/ connect / publish（qos / retain 选项）/ subscribe / unsubscribe / close，消息回调分发，断线自动重连（重连后按当前订阅集重新订阅） |
+| `mysql` | sqlx 连接池：query / execute / insert（返回 last_insert_id）/ transaction，支持 `?` 参数绑定，防 SQL 注入 |
 | `geo` | 地理计算：geodesic 距离、方位角、目的地坐标 |
 | `log` | 带本地时间戳的彩色日志：trace / debug / info / warn / error，任意个数、类型参数（table 输出 JSON）；`set_level` / `get_level` 级别过滤；`set_file` 同时追加到文件；`set_time_format` 时间格式（默认 `yyyy-MM-dd HH:mm:ss`）；`log.new(name)` 带前缀、可独立设级别的 logger |
-| `serde` | table ↔ JSON、table ↔ XML（`@key` 属性、`#text` 文本、数组为重复元素）：to_json / from_json / to_xml / from_xml |
-| `str` | split / trim 系列 / starts_with / ends_with |
+| `serde` | table ↔ JSON / XML / TOML / YAML（XML：`@key` 属性、`#text` 文本、数组为重复元素）：to_json / from_json / to_xml / from_xml / to_toml / from_toml / to_yaml / from_yaml；`null` 为 JSON null 标记值（不等于 nil） |
+| `str` | split / trim 系列 / starts_with / ends_with / replace（纯文本替换）/ url_encode / url_decode |
 | `list` | Lua 列表（1 基索引）：push / pop / get / set / insert / remove / clear / to_table |
-| `util` | sleep / uuid / `timestamp_ms` / `now` 本地时间 / 环境变量 get_env / set_env / base64 编解码 / cwd |
+| `util` | sleep / uuid / `timestamp_ms` / `now` 本地时间 / `format_time` / `parse_time`（时间格式化与解析）/ md5 / sha256 / hmac_sha256 / 环境变量 get_env / set_env / base64 编解码 / cwd |
 | `ext` | Lua 侧注册自定义模块：`ext.register(name, tbl)`；`ext.load(name, path)` / `ext.reload(name)` 从文件加载（文件 return table）；`ext.list / has / unregister`；内置名与重复注册报错 |
 | `project` | 项目清单：`project.dep(name)` 声明依赖、`project.task(name, fn, desc?)` 声明任务（配合 `rua new / add / run / ls`） |
+| `chan` | 有界队列：`chan.new(capacity?)`，`:send` / `:recv` / `:close`（跨 handler 的生产者/消费者） |
 
 各模块完整用法见 [`examples/`](examples/)，每个模块一个可执行示例：
 
@@ -75,9 +76,10 @@ end
 ```
 ## 运行语义
 
-- **并发模型**：单 Lua 虚拟机内协作式调度——mqtt 回调、定时任务、`schedule` 共享一个执行通道，一个 handler 里的长同步循环会阻塞其他 Lua 侧工作（Rust 侧 IO 不受影响）。`task.new` 第 4 参数、`rt.schedule` 第 3 参数可设 handler 超时(ms)，超时中断本次执行。
-- **后台错误**：默认打印到 stdout；`rt.on_error(function(source, err) ... end)` 可接管 task / schedule / mqtt / cmd 的后台失败。
-- **生命周期**：脚本结束（含报错）后自动断开 mqtt、关闭 mysql 连接池并中止后台任务；`rt.wait_ctrl_c()` 用于等待退出信号。
+- **脚本参数与本地模块**：`rua lua <script> [args...]` 的参数写入全局 `arg`（`arg[0]` 为脚本路径，`arg[1..]` 为命令行参数）；`require` 优先按脚本目录查找，其次 cwd。
+- **并发模型**：单 Lua 虚拟机内协作式调度——mqtt 回调、定时任务、`schedule` 共享一个执行通道，一个 handler 里的长同步循环会阻塞其他 Lua 侧工作（Rust 侧 IO 不受影响）。`task.new` 第 4 参数、`rt.schedule` 第 3 参数可设 handler 超时(ms)，超时中断本次执行。`rt.spawn(fn, args?)` 把函数放到后台并发执行，句柄 `:wait` 汇总返回值、`:stop` 中止；Lua 执行仍串行，只有 IO 并行。
+- **后台错误**：默认打印到 stdout；`rt.on_error(function(source, err) ... end)` 可接管 task / schedule / spawn / mqtt / cmd 的后台失败。
+- **生命周期**：脚本结束（含报错）后自动执行 `rt.on_shutdown` Lua 钩子（注册倒序，此时 mqtt/mysql 仍可用），然后断开 mqtt、关闭 mysql 连接池并中止后台任务（`cmd.spawn` 尚未退出的子进程也会被终止）；`rt.wait_ctrl_c()` 等待退出信号（Unix 下 SIGTERM 同样结束等待）；主动退出用 `rt.exit(code)`，不要用 `os.exit`（会跳过清理）。
 - **信任边界**：rua 完全信任所运行的脚本——`file` / `cmd` / `http` / `mysql` 等模块无沙箱，请勿运行不可信脚本。
 
 ## 新增模块

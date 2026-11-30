@@ -28,6 +28,7 @@ reqwest = { version = "0.13", features = [
     "form",
     "json",
     "multipart",
+    "query",
     "stream",
 ] }
 colored = { version = "3" }
@@ -40,6 +41,16 @@ sqlx = { version = "0.8", features = [
 ] }
 chrono = { version = "0.4.44" }
 rust_decimal = { version = "1.26", default-features = false, features = ["std"] }
+sha2 = "0.10"
+hmac = "0.12"
+md-5 = "0.10"
+percent-encoding = "2"
+hyper = { version = "1", features = ["server"] }
+hyper-util = { version = "0.1", features = ["server", "http1", "tokio"] }
+http-body-util = "0.1"
+cron = "0.17"
+toml = "1"
+serde_yaml_ng = "0.10"
 
 [profile.release]
 strip = true

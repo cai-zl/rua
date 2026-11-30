@@ -50,4 +50,8 @@ delay_task:repeat_run(10, { name = "tom" })
 -- 循环/延时任务可通过stop提前停止
 -- loop_task:stop()
 
+-- cron 任务: 第3个参数为表达式, 5 段 (分 时 日 月 周) 或 6 段 (秒 分 时 日 月 周), 按本地时间; 错过的时刻不补跑
+local cron_task = task.new("cron", function() print("cron task") end, "0 3 * * *")
+-- cron_task:start()
+
 rt.wait_ctrl_c()

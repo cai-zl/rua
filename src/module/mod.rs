@@ -15,6 +15,7 @@ pub trait LuaModule {
 
 mod archive;
 mod cache;
+mod chan;
 mod cmd;
 mod ext;
 mod file;
@@ -32,10 +33,10 @@ mod task;
 mod util;
 
 use self::{
-    archive::ArchiveModule, cache::CacheModule, cmd::CmdModule, ext::ExtModule, file::FileModule,
-    geo::GeoModule, http::HttpModule, list::ListModule, log::LogModule, mqtt::MqttModule,
-    mysql::MySqlModule, project::ProjectModule, rt::RtModule, serde::SerdeModule, str::StrModule,
-    task::TaskModule, util::UtilModule,
+    archive::ArchiveModule, cache::CacheModule, chan::ChanModule, cmd::CmdModule, ext::ExtModule,
+    file::FileModule, geo::GeoModule, http::HttpModule, list::ListModule, log::LogModule,
+    mqtt::MqttModule, mysql::MySqlModule, project::ProjectModule, rt::RtModule, serde::SerdeModule,
+    str::StrModule, task::TaskModule, util::UtilModule,
 };
 
 /// 内置模块表 (唯一来源): rua lua 全量注册, 项目模式按 project.dep 声明按名注册
@@ -57,6 +58,7 @@ pub(crate) const BUILTIN: &[(&str, fn(&'static Lua) -> anyhow::Result<()>)] = &[
     (ArchiveModule::NAME, ArchiveModule::registry),
     (HttpModule::NAME, HttpModule::registry),
     (ProjectModule::NAME, ProjectModule::registry),
+    (ChanModule::NAME, ChanModule::registry),
 ];
 
 /// 依次注册全部内置模块, 任一失败则返回带模块名的错误
