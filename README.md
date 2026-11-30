@@ -36,6 +36,9 @@ rua run             # 执行任务（无任务名执行 default）；rua ls 列�
 | `http` | GET（query 参数）/ POST(json/form) / multipart 表单 / 通用 request（自定义 method、query、headers、body）/ 流式下载；响应 `text`（UTF-8）与 `bytes`（二进制安全）；`serve` 内嵌 HTTP 服务器（接收 webhook） |
 | `mqtt` | rumqttc 客户端：init（可选 QoS / TLS）/ connect / publish（qos / retain 选项）/ subscribe / unsubscribe / close，消息回调分发，断线自动重连（重连后按当前订阅集重新订阅） |
 | `mysql` | sqlx 连接池：query / execute / insert（返回 last_insert_id）/ transaction，支持 `?` 参数绑定，防 SQL 注入 |
+| `db` | 与具体数据库无关的入口：`db.use(require("mysql" / "sqlite" / "pgsql"))` 绑定一个已连接的后端，之后 db.query / execute / insert / transaction 与后端同名同参（绑定后永不回退，后端 close 后 db.* 直接报错） |
+| `sqlite` | sqlx 连接池：与 mysql 同名同参（insert 返回 last_insert_rowid），URL 形如 `sqlite://路径`（`?mode=rwc` 创建）或 `sqlite::memory:`，无需服务 |
+| `pgsql` | sqlx 连接池：与 mysql 同名同参，`?` 占位符内部转 `$1..$n`（字符串参数进 jsonb 等列要显式 `?::jsonb`）；insert 返回 nil，要主键用 `query("insert ... returning id")` |
 | `redis` | redis 客户端：与 `cache` 同名同参的 get / set / del / has / keys / len / clear（值为 JSON 编码，table 也可存），connect(url, prefix?) / close，断线自动重连；可单独使用，也可作为 `cache` 的后端（`cache.use(redis)`，需已连接；未连接/断线时报错，不回退本地） |
 | `geo` | 地理计算：geodesic 距离、方位角、目的地坐标 |
 | `log` | 带本地时间戳的彩色日志：trace / debug / info / warn / error，任意个数、类型参数（table 输出 JSON）；`set_level` / `get_level` 级别过滤；`set_file` 同时追加到文件；`set_time_format` 时间格式（默认 `yyyy-MM-dd HH:mm:ss`）；`log.new(name)` 带前缀、可独立设级别的 logger |
@@ -53,7 +56,7 @@ rua run             # 执行任务（无任务名执行 default）；rua ls 列�
 cargo run -- examples/cache.lua
 ```
 
-> mqtt / mysql / redis 示例需要对应的在线服务。
+> mqtt / mysql / pgsql / redis 示例需要对应的在线服务。
 
 ## 使用示例
 

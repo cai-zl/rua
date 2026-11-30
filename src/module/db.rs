@@ -1,0 +1,612 @@
+//! 与具体数据库无关的 db 入口 + 驱动钩子 trait。
+//!
+//! mysql / sqlite / pgsql 三个后端模块各自 connect/close + 同名函数, 可单独使用;
+//! `db.use(后端模块)` 绑定后通过 db.query/execute/insert/transaction 调用 (同 cache.use(redis) 形态)。
+//! 新增数据库 = 新文件实现 [Driver] 钩子 + 调一次 [register_backend]。
+
+use std::future::Future;
+use std::sync::Arc;
+
+use anyhow::Context;
+use mlua::prelude::*;
+use sqlx::{Database, MySql, Pool, Postgres, Sqlite, Transaction};
+use tokio::sync::RwLock;
+
+use crate::core::state::RuntimeState;
+use crate::module::LuaModule;
+
+/// 一种数据库驱动的差异点; 其余逻辑 (查询/事务) 全部泛型共用
+pub(crate) trait Driver: Database {
+    /// require 名, 也用于错误信息 ("mysql not connected")
+    const NAME: &'static str;
+
+    /// 连接前对 url 的改写 (pgsql:// → postgres://), 默认不改
+    fn connect_url(url: String) -> String {
+        url
+    }
+
+    /// 占位符转换 (pgsql 的 ? → $1..$n), 默认不改
+    fn prepare(sql: &str) -> String {
+        sql.to_string()
+    }
+
+    /// 绑定参数并执行, 返回全部行
+    /// (sqlx 的 Encode/Type/IntoArguments 均按驱动实现, 无法泛型, 绑定与执行由各驱动落地)
+    fn fetch_all(
+        conn: &mut Self::Connection,
+        sql: &str,
+        params: LuaVariadic<LuaValue>,
+    ) -> impl Future<Output = anyhow::Result<Vec<Self::Row>>> + Send;
+
+    /// 绑定参数并执行, 返回 QueryResult
+    fn execute(
+        conn: &mut Self::Connection,
+        sql: &str,
+        params: LuaVariadic<LuaValue>,
+    ) -> impl Future<Output = anyhow::Result<Self::QueryResult>> + Send;
+
+    fn rows_affected(r: &Self::QueryResult) -> u64;
+
+    /// None 表示该库没有 last-insert-id (Lua 侧返回 nil)
+    fn insert_id(r: &Self::QueryResult) -> anyhow::Result<Option<i64>>;
+
+    fn row_to_table(lua: &Lua, row: &Self::Row) -> anyhow::Result<LuaTable>;
+}
+
+/// 查询并返回行数组 (空结果为 nil)
+pub(crate) async fn query<DB: Driver>(
+    lua: &Lua,
+    conn: &mut DB::Connection,
+    sql: &str,
+    params: LuaVariadic<LuaValue>,
+) -> anyhow::Result<Option<LuaTable>> {
+    let sql = DB::prepare(sql);
+    let rows = DB::fetch_all(&mut *conn, &sql, params)
+        .await
+        .context(format!("{} query failed", <DB as Driver>::NAME))?;
+    if rows.is_empty() {
+        return Ok(None);
+    }
+    let result = lua.create_table()?;
+    for (i, row) in rows.iter().enumerate() {
+        result.set(i + 1, DB::row_to_table(lua, row)?)?;
+    }
+    Ok(Some(result))
+}
+
+/// 执行并返回受影响行数
+pub(crate) async fn execute<DB: Driver>(
+    conn: &mut DB::Connection,
+    sql: &str,
+    params: LuaVariadic<LuaValue>,
+) -> anyhow::Result<u64> {
+    let sql = DB::prepare(sql);
+    let r = DB::execute(&mut *conn, &sql, params)
+        .await
+        .context(format!("{} execute failed", <DB as Driver>::NAME))?;
+    Ok(DB::rows_affected(&r))
+}
+
+/// 与 execute 相同的参数绑定, 返回 last-insert-id (无此概念的库为 nil)
+pub(crate) async fn insert<DB: Driver>(
+    conn: &mut DB::Connection,
+    sql: &str,
+    params: LuaVariadic<LuaValue>,
+) -> anyhow::Result<Option<i64>> {
+    let sql = DB::prepare(sql);
+    let r = DB::execute(&mut *conn, &sql, params)
+        .await
+        .context(format!("{} execute failed", <DB as Driver>::NAME))?;
+    DB::insert_id(&r)
+}
+
+/// 事务回调收到的独占连接句柄; tx 被取走后所有方法报 "transaction already finished"
+pub(crate) struct TxConn<DB: Database> {
+    tx: Option<Transaction<'static, DB>>,
+}
+
+impl<DB: Driver> LuaUserData for TxConn<DB> {
+    fn add_methods<M: LuaUserDataMethods<Self>>(methods: &mut M) {
+        methods.add_async_method_mut(
+            "query",
+            |lua, mut this, (sql, params): (String, LuaVariadic<LuaValue>)| async move {
+                let tx = this
+                    .tx
+                    .as_mut()
+                    .ok_or_else(|| LuaError::RuntimeError("transaction already finished".into()))?;
+                Ok(query::<DB>(&lua, &mut **tx, &sql, params).await?)
+            },
+        );
+        methods.add_async_method_mut(
+            "execute",
+            |_lua, mut this, (sql, params): (String, LuaVariadic<LuaValue>)| async move {
+                let tx = this
+                    .tx
+                    .as_mut()
+                    .ok_or_else(|| LuaError::RuntimeError("transaction already finished".into()))?;
+                Ok(execute::<DB>(&mut **tx, &sql, params).await?)
+            },
+        );
+        methods.add_async_method_mut(
+            "insert",
+            |_lua, mut this, (sql, params): (String, LuaVariadic<LuaValue>)| async move {
+                let tx = this
+                    .tx
+                    .as_mut()
+                    .ok_or_else(|| LuaError::RuntimeError("transaction already finished".into()))?;
+                Ok(insert::<DB>(&mut **tx, &sql, params).await?)
+            },
+        );
+    }
+}
+
+/// 事务本体: 回调收到独占 conn; 回调返回 false 回滚并返回 false,
+/// 其余返回值提交并原样返回; 回调报错自动回滚并抛错
+pub(crate) async fn transaction<DB: Driver>(
+    lua: &Lua,
+    pool: Pool<DB>,
+    callback: LuaFunction,
+) -> LuaResult<LuaValue> {
+    let tx = pool.begin().await.map_err(|e| {
+        LuaError::RuntimeError(format!(
+            "{} begin transaction failed: {e}",
+            <DB as Driver>::NAME
+        ))
+    })?;
+    let conn = lua.create_userdata(TxConn::<DB> { tx: Some(tx) })?;
+    let result = callback.call_async::<LuaValue>(conn.clone()).await;
+    let commit = matches!(&result, Ok(v) if !matches!(v, LuaValue::Boolean(false)));
+    let taken = conn.borrow_mut::<TxConn<DB>>()?.tx.take();
+    let Some(tx) = taken else {
+        return Err(LuaError::RuntimeError(
+            "transaction already finished".into(),
+        ));
+    };
+    if commit {
+        tx.commit().await.map_err(|e| {
+            LuaError::RuntimeError(format!("{} commit failed: {e}", <DB as Driver>::NAME))
+        })?;
+        result
+    } else {
+        let _ = tx.rollback().await;
+        match result {
+            Ok(_) => Ok(LuaValue::Boolean(false)),
+            Err(e) => Err(e),
+        }
+    }
+}
+
+/// 一种后端的连接池状态; 放进 Lua app_data, db.use(后端) 绑定的就是这一份 (同 redis)
+pub(crate) type DbState<DB> = Arc<RwLock<Option<Pool<DB>>>>;
+
+fn not_connected<DB: Driver>() -> LuaError {
+    LuaError::RuntimeError(format!("{} not connected", <DB as Driver>::NAME))
+}
+
+pub(crate) async fn op_query<DB: Driver>(
+    state: &DbState<DB>,
+    lua: &Lua,
+    sql: String,
+    params: LuaVariadic<LuaValue>,
+) -> LuaResult<Option<LuaTable>> {
+    let pool = state.read().await.clone().ok_or_else(not_connected::<DB>)?;
+    let mut conn = pool.acquire().await.map_err(|e| {
+        LuaError::RuntimeError(format!(
+            "{} acquire connection failed: {e}",
+            <DB as Driver>::NAME
+        ))
+    })?;
+    query::<DB>(lua, &mut conn, &sql, params)
+        .await
+        .map_err(LuaError::from)
+}
+
+pub(crate) async fn op_execute<DB: Driver>(
+    state: &DbState<DB>,
+    sql: String,
+    params: LuaVariadic<LuaValue>,
+) -> LuaResult<u64> {
+    let pool = state.read().await.clone().ok_or_else(not_connected::<DB>)?;
+    let mut conn = pool.acquire().await.map_err(|e| {
+        LuaError::RuntimeError(format!(
+            "{} acquire connection failed: {e}",
+            <DB as Driver>::NAME
+        ))
+    })?;
+    execute::<DB>(&mut conn, &sql, params)
+        .await
+        .map_err(LuaError::from)
+}
+
+pub(crate) async fn op_insert<DB: Driver>(
+    state: &DbState<DB>,
+    sql: String,
+    params: LuaVariadic<LuaValue>,
+) -> LuaResult<Option<i64>> {
+    let pool = state.read().await.clone().ok_or_else(not_connected::<DB>)?;
+    let mut conn = pool.acquire().await.map_err(|e| {
+        LuaError::RuntimeError(format!(
+            "{} acquire connection failed: {e}",
+            <DB as Driver>::NAME
+        ))
+    })?;
+    insert::<DB>(&mut conn, &sql, params)
+        .await
+        .map_err(LuaError::from)
+}
+
+pub(crate) async fn op_transaction<DB: Driver>(
+    state: &DbState<DB>,
+    lua: &Lua,
+    callback: LuaFunction,
+) -> LuaResult<LuaValue> {
+    let pool = state.read().await.clone().ok_or_else(not_connected::<DB>)?;
+    transaction::<DB>(lua, pool, callback).await
+}
+
+/// 生成后端模块表: connect/close/query/execute/insert/transaction, 参数与返回三库一致
+pub(crate) fn register_backend<DB: Driver>(
+    lua: &'static Lua,
+    state: DbState<DB>,
+) -> LuaResult<LuaTable> {
+    let api = lua.create_table()?;
+
+    let st = state.clone();
+    api.set(
+        "connect",
+        lua.create_async_function(move |lua, url: String| {
+            let st = st.clone();
+            async move {
+                let url = DB::connect_url(url);
+                let pool = Pool::<DB>::connect(&url)
+                    .await
+                    .context(format!("{} connect failed", <DB as Driver>::NAME))?;
+                let close_pool = pool.clone();
+                RuntimeState::get(&lua).on_shutdown(Box::new(move || {
+                    let pool = close_pool.clone();
+                    Box::pin(async move {
+                        pool.close().await;
+                    })
+                }));
+                let old = st.write().await.replace(pool);
+                if let Some(old) = old {
+                    old.close().await;
+                }
+                Ok(())
+            }
+        })?,
+    )?;
+
+    let st = state.clone();
+    api.set(
+        "close",
+        lua.create_async_function(move |_lua, _: ()| {
+            let st = st.clone();
+            async move {
+                let pool = st.write().await.take().ok_or_else(not_connected::<DB>)?;
+                pool.close().await;
+                Ok(())
+            }
+        })?,
+    )?;
+
+    let st = state.clone();
+    api.set(
+        "query",
+        lua.create_async_function(move |lua, (sql, params): (String, LuaVariadic<LuaValue>)| {
+            let st = st.clone();
+            async move { op_query::<DB>(&st, &lua, sql, params).await }
+        })?,
+    )?;
+
+    let st = state.clone();
+    api.set(
+        "execute",
+        lua.create_async_function(
+            move |_lua, (sql, params): (String, LuaVariadic<LuaValue>)| {
+                let st = st.clone();
+                async move { op_execute::<DB>(&st, sql, params).await }
+            },
+        )?,
+    )?;
+
+    let st = state.clone();
+    api.set(
+        "insert",
+        lua.create_async_function(
+            move |_lua, (sql, params): (String, LuaVariadic<LuaValue>)| {
+                let st = st.clone();
+                async move { op_insert::<DB>(&st, sql, params).await }
+            },
+        )?,
+    )?;
+
+    let st = state;
+    api.set(
+        "transaction",
+        lua.create_async_function(move |lua, callback: LuaFunction| {
+            let st = st.clone();
+            async move { op_transaction::<DB>(&st, &lua, callback).await }
+        })?,
+    )?;
+
+    Ok(api)
+}
+
+/// db 当前绑定的后端 (持有 Arc, 克隆即释放 db 锁)
+#[derive(Clone)]
+pub(crate) enum Backend {
+    MySql(DbState<MySql>),
+    Sqlite(DbState<Sqlite>),
+    Pg(DbState<Postgres>),
+}
+
+impl Backend {
+    pub(crate) fn name(&self) -> &'static str {
+        match self {
+            Backend::MySql(_) => <MySql as Driver>::NAME,
+            Backend::Sqlite(_) => <Sqlite as Driver>::NAME,
+            Backend::Pg(_) => <Postgres as Driver>::NAME,
+        }
+    }
+
+    pub(crate) async fn query(
+        &self,
+        lua: &Lua,
+        sql: String,
+        params: LuaVariadic<LuaValue>,
+    ) -> LuaResult<Option<LuaTable>> {
+        match self {
+            Backend::MySql(s) => op_query::<MySql>(s, lua, sql, params).await,
+            Backend::Sqlite(s) => op_query::<Sqlite>(s, lua, sql, params).await,
+            Backend::Pg(s) => op_query::<Postgres>(s, lua, sql, params).await,
+        }
+    }
+
+    pub(crate) async fn execute(
+        &self,
+        sql: String,
+        params: LuaVariadic<LuaValue>,
+    ) -> LuaResult<u64> {
+        match self {
+            Backend::MySql(s) => op_execute::<MySql>(s, sql, params).await,
+            Backend::Sqlite(s) => op_execute::<Sqlite>(s, sql, params).await,
+            Backend::Pg(s) => op_execute::<Postgres>(s, sql, params).await,
+        }
+    }
+
+    pub(crate) async fn insert(
+        &self,
+        sql: String,
+        params: LuaVariadic<LuaValue>,
+    ) -> LuaResult<Option<i64>> {
+        match self {
+            Backend::MySql(s) => op_insert::<MySql>(s, sql, params).await,
+            Backend::Sqlite(s) => op_insert::<Sqlite>(s, sql, params).await,
+            Backend::Pg(s) => op_insert::<Postgres>(s, sql, params).await,
+        }
+    }
+
+    pub(crate) async fn transaction(
+        &self,
+        lua: &Lua,
+        callback: LuaFunction,
+    ) -> LuaResult<LuaValue> {
+        match self {
+            Backend::MySql(s) => op_transaction::<MySql>(s, lua, callback).await,
+            Backend::Sqlite(s) => op_transaction::<Sqlite>(s, lua, callback).await,
+            Backend::Pg(s) => op_transaction::<Postgres>(s, lua, callback).await,
+        }
+    }
+}
+
+/// db.use 的入参校验: 必须是 package.loaded 里 mysql / sqlite / pgsql 之一的那个 table
+pub(crate) fn backend_from_module(lua: &Lua, module: &LuaTable) -> LuaResult<Backend> {
+    let loaded = lua
+        .globals()
+        .get::<LuaTable>("package")?
+        .get::<LuaTable>("loaded")?;
+    for name in [
+        <MySql as Driver>::NAME,
+        <Sqlite as Driver>::NAME,
+        <Postgres as Driver>::NAME,
+    ] {
+        if let Ok(t) = loaded.get::<LuaTable>(name) {
+            if t.to_pointer() == module.to_pointer() {
+                let missing = || LuaError::RuntimeError(format!("{name} module not loaded"));
+                return match name {
+                    "mysql" => lua
+                        .app_data_ref::<DbState<MySql>>()
+                        .map(|s| Backend::MySql(s.clone()))
+                        .ok_or_else(missing),
+                    "sqlite" => lua
+                        .app_data_ref::<DbState<Sqlite>>()
+                        .map(|s| Backend::Sqlite(s.clone()))
+                        .ok_or_else(missing),
+                    _ => lua
+                        .app_data_ref::<DbState<Postgres>>()
+                        .map(|s| Backend::Pg(s.clone()))
+                        .ok_or_else(missing),
+                };
+            }
+        }
+    }
+    Err(LuaError::RuntimeError(
+        "db.use expects a database module: mysql, sqlite or pgsql".into(),
+    ))
+}
+
+fn not_bound() -> LuaError {
+    LuaError::RuntimeError("db not bound: db.use(require('mysql'))".into())
+}
+
+/// 与具体数据库无关的入口: db.use(mysql/sqlite/pgsql) 绑定后,
+/// db.query/execute/insert/transaction 与后端模块同名同参; 绑定后永不回退
+pub struct DbModule {
+    inner: Arc<RwLock<Option<Backend>>>,
+}
+
+impl LuaModule for DbModule {
+    const NAME: &'static str = "db";
+
+    fn registry(lua: &'static Lua) -> anyhow::Result<()> {
+        let module = Arc::new(DbModule {
+            inner: Arc::new(RwLock::new(None)),
+        });
+        let api = lua.create_table()?;
+
+        let m = module.clone();
+        api.set(
+            "use",
+            lua.create_async_function(move |lua, module_arg: LuaTable| {
+                let m = m.clone();
+                async move {
+                    let backend = backend_from_module(&lua, &module_arg)?;
+                    let connected = match &backend {
+                        Backend::MySql(s) => s.read().await.is_some(),
+                        Backend::Sqlite(s) => s.read().await.is_some(),
+                        Backend::Pg(s) => s.read().await.is_some(),
+                    };
+                    if !connected {
+                        return Err(LuaError::RuntimeError(format!(
+                            "{} not connected",
+                            backend.name()
+                        )));
+                    }
+                    *m.inner.write().await = Some(backend);
+                    Ok(())
+                }
+            })?,
+        )?;
+
+        let m = module.clone();
+        api.set(
+            "query",
+            lua.create_async_function(
+                move |lua, (sql, params): (String, LuaVariadic<LuaValue>)| {
+                    let m = m.clone();
+                    async move {
+                        let b = m.inner.read().await.clone().ok_or_else(not_bound)?;
+                        b.query(&lua, sql, params).await
+                    }
+                },
+            )?,
+        )?;
+
+        let m = module.clone();
+        api.set(
+            "execute",
+            lua.create_async_function(
+                move |_lua, (sql, params): (String, LuaVariadic<LuaValue>)| {
+                    let m = m.clone();
+                    async move {
+                        let b = m.inner.read().await.clone().ok_or_else(not_bound)?;
+                        b.execute(sql, params).await
+                    }
+                },
+            )?,
+        )?;
+
+        let m = module.clone();
+        api.set(
+            "insert",
+            lua.create_async_function(
+                move |_lua, (sql, params): (String, LuaVariadic<LuaValue>)| {
+                    let m = m.clone();
+                    async move {
+                        let b = m.inner.read().await.clone().ok_or_else(not_bound)?;
+                        b.insert(sql, params).await
+                    }
+                },
+            )?,
+        )?;
+
+        let m = module;
+        api.set(
+            "transaction",
+            lua.create_async_function(move |lua, callback: LuaFunction| {
+                let m = m.clone();
+                async move {
+                    let b = m.inner.read().await.clone().ok_or_else(not_bound)?;
+                    b.transaction(&lua, callback).await
+                }
+            })?,
+        )?;
+
+        lua.register_module(Self::NAME, api)?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use mlua::prelude::*;
+    use sqlx::{MySql, Postgres, Sqlite};
+
+    use super::DbModule;
+    use crate::module::LuaModule;
+    use crate::module::mysql::MySqlModule;
+    use crate::module::testing::lua_with;
+
+    #[test]
+    fn bind_params_all_drivers() {
+        let lua: &'static Lua = Box::leak(Box::new(Lua::new()));
+        let ok: LuaVariadic<LuaValue> = vec![
+            LuaValue::Nil,
+            LuaValue::Boolean(true),
+            LuaValue::Integer(1),
+            LuaValue::Number(1.5),
+            LuaValue::String(lua.create_string("s").unwrap()),
+        ]
+        .into();
+        // 绑定链构造成功 (真实执行需在线服务)
+        let mut q = sqlx::query::<MySql>("select 1");
+        for p in ok.clone() {
+            q = crate::module::mysql::bind_one(q, p).unwrap();
+        }
+        let mut q = sqlx::query::<Sqlite>("select 1");
+        for p in ok.clone() {
+            q = crate::module::sqlite::bind_one(q, p).unwrap();
+        }
+        let mut q = sqlx::query::<Postgres>("select 1");
+        for p in ok {
+            q = crate::module::pgsql::bind_one(q, p).unwrap();
+        }
+        let bad = LuaValue::Table(lua.create_table().unwrap());
+        assert!(
+            crate::module::mysql::bind_one(sqlx::query::<MySql>("select 1"), bad.clone()).is_err()
+        );
+        assert!(
+            crate::module::sqlite::bind_one(sqlx::query::<Sqlite>("select 1"), bad.clone())
+                .is_err()
+        );
+        assert!(crate::module::pgsql::bind_one(sqlx::query::<Postgres>("select 1"), bad).is_err());
+    }
+
+    #[tokio::test]
+    async fn db_offline_errors() {
+        let lua = lua_with::<DbModule>();
+        MySqlModule::registry(lua).unwrap();
+        let e = lua
+            .load("require('db').query('select 1')")
+            .exec_async()
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("db not bound"), "{e}");
+        let e = lua
+            .load("require('db').use({})")
+            .exec_async()
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("db.use expects a database module"), "{e}");
+        let e = lua
+            .load("require('db').use(require('mysql'))")
+            .exec_async()
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("mysql not connected"), "{e}");
+    }
+}

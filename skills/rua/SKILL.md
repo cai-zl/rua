@@ -2,8 +2,8 @@
 name: rua
 description: >
   Building and running scripted projects with the `rua` runtime — a single
-  self-contained Lua 5.4 binary with 19 built-in modules (file/archive, http,
-  mysql, redis, mqtt, task scheduling incl. cron, json/xml/toml/yaml, channels, an
+  self-contained Lua 5.4 binary with 22 built-in modules (file/archive, http,
+  mysql/db/sqlite/pgsql, redis, mqtt, task scheduling incl. cron, json/xml/toml/yaml, channels, an
   embedded http server, ...) plus cargo-style project
   tasks (`rua new/run/add/ls`, manifest `rua.lua`). Nothing else to install:
   write .lua files and run them with the binary. Use when developing an
@@ -14,7 +14,7 @@ argument-hint: "[lua <script.lua> [args...] | run <task> [args...]] "
 
 # Building projects with rua
 
-`rua` is one self-contained binary: Lua 5.4 plus 18 built-in modules
+`rua` is one self-contained binary: Lua 5.4 plus 22 built-in modules
 (filesystem, archive, HTTP client + server, MySQL, MQTT, task scheduling
 incl. cron, JSON/XML/TOML/YAML, channels, geo, logging) compiled in. Assume `rua` is already installed and on `PATH`
 (otherwise substitute the full path to the binary in the commands below).
@@ -210,9 +210,25 @@ mysql.query(sql, ...params)              -- -> { {col=val,...}, ... } or nil
 mysql.execute(sql, ...params)            -- -> rows_affected
 mysql.insert(sql, ...params)             -- -> last_insert_id
 mysql.transaction(function(conn)         -- exclusive conn; false rolls back
-    conn.query(sql, ...params) conn.execute(sql, ...params) conn.insert(sql, ...params)
+    conn:query(sql, ...params) conn:execute(sql, ...params) conn:insert(sql, ...params)
     return true                          -- commit; false -> rollback; error -> rollback+raise
 end)
+
+local sqlite = require("sqlite")         -- same connect/query/execute/insert/transaction as mysql; no service needed
+sqlite.connect("sqlite://path.db?mode=rwc")   -- file (created if missing) or "sqlite::memory:"
+                                         -- insert returns last_insert_rowid; NULL columns read as nil
+
+local pgsql = require("pgsql")           -- same API as mysql
+pgsql.connect("postgres://user:pass@host:5432/db")   -- pgsql:// prefix also accepted
+                                         -- `?` placeholders become $1..$n (skips strings/comments)
+                                         -- insert returns nil (no last_insert_id) — use query("insert ... returning id")
+                                         -- string params into jsonb/date columns need explicit cast: ?::jsonb
+
+local db = require("db")                 -- database-agnostic entry over mysql/sqlite/pgsql
+db.use(require("sqlite"))                -- bind a connected backend module; never falls back;
+                                         -- after the backend closes, db.* raises "<name> not connected"
+db.query(sql, ...params) db.execute(sql, ...params) db.insert(sql, ...params)
+db.transaction(function(conn) conn:execute(sql, ...params) end)   -- same signatures as the bound backend
 
 local redis = require("redis")            -- optional: standalone, or backs cache via cache.use(redis)
 redis.connect(url, prefix?)               -- redis://[:pass@]host:6379/db; prefix defaults "rua:"
