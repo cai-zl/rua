@@ -43,7 +43,7 @@ cargo test --all-features             # full-feature test run (contract test cov
 cargo check --tests --no-default-features --features sqlite   # per-feature trim check (also: mysql, pgsql, net, mq, archive, cache)
 cargo test module::db::db::test::db_not_bound_test          # single test: module::<目录>::<file>::<testmod>::<fn>
 cargo clippy                          # no repo config; defaults apply
-cargo fmt                             # defaults apply
+cargo fmt                             # defaults apply; run before every commit (see Code Conventions)
 ```
 
 First build is slow: `mlua` `vendored` compiles Lua 5.4 C sources from scratch (needs a C compiler). Release builds are slow by design (`lto` + `codegen-units = 1`).
@@ -58,6 +58,7 @@ First build is slow: `mlua` `vendored` compiles Lua 5.4 C sources from scratch (
 - **Naming**: Lua function names are `snake_case`, verbs first (`get/set/read/write/execute`, `read_/write_/create_/remove_`, `to_/from_` for serde). Stateless/service modules use dot-call (`file.read_string`); objects returned by constructors use colon-call (`task.new(...):start()`, `list.new():push()`, archive handles `:save/:extract`). Verb choices are fixed: deletion is `del` for KV (`cache.del`, Redis-style) and `remove*` for filesystem/list (`file.remove_file`, `list:remove`); once tasks execute with `:run()`, loop/delay/cron scheduling starts with `:start()`; blocking waits are `wait_*` (`rt.wait_ctrl_c`); env access pairs as `get_env`/`set_env`.
 - **Errors**: user-facing runtime errors are `mlua::Error::RuntimeError` / `anyhow!`, English text (`"index starts at 1"`, `"mqtt already connected"`). Serde failures are `mlua::Error::SerializeError`. Background failures go through `RuntimeState::report_error(source, err)` — calls the `rt.on_error` Lua hook when registered, else falls back to `println!`. No logging crate — plain `println!` fallback only.
 - **Comments**: mixed Chinese/English inline; commit messages are Conventional Commits with Chinese descriptions (`feat(sql): 添加mysql支持`).
+- **Run `cargo fmt` before committing**: no CI, no pre-commit hook, no `rust-toolchain.toml` pin — nothing enforces formatting on the commit path, so hand-written code carries fmt dirt and each round that runs fmt produces a format-only diff (e.g. `#[cfg]`-gated `use` lines reorder import groups; long one-liners get block-wrapped). End every round of edits with `cargo fmt`, or at least `cargo fmt --check`.
 - **Keep `[profile.release]` size-tuned** (`opt-level = "z"`, `strip`, `lto = true`, `codegen-units = 1`, `panic = "abort"`) — do not undo it.
 - Userdata types must call `lua.register_userdata_type::<T>(...)` before being exposed (task handles, lists, points, archive handles, http form data).
 
