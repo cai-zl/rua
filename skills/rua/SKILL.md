@@ -2,7 +2,7 @@
 name: rua
 description: >
   Building and running scripted projects with the `rua` runtime — a single
-  self-contained Lua 5.4 binary with 23 built-in modules (file/archive, http,
+  self-contained Lua 5.4 binary with 26 built-in modules (file/archive, http,
   mysql/db/sqlite/pgsql, redis, mqtt + mq facade, task scheduling incl. cron, json/xml/toml/yaml, channels, an
   embedded http server, ...) plus cargo-style project
   tasks (`rua new/run/add/ls`, manifest `rua.lua`). Nothing else to install:
@@ -427,7 +427,8 @@ require("<name>")                        -- once `ext` is registered, auto-loads
 ## Sources of truth
 
 The rua repo's `examples/<module>.lua` are runnable references per module;
-implementations live in `src/module/<name>.rs` (`archive.rs`, `cmd.rs`,
-`rt.rs`, `project.rs`, ...); Rust-side design rules in `AGENTS.md`. When a
-script behaves differently from this reference, read the matching module
-source.
+implementations live in `src/module/<feature>/<name>.rs` (directory = Cargo
+feature; `archive/archive.rs`, `std/cmd.rs`, `http/client.rs`, `rt/rt.rs`, ...;
+`project.rs` sits directly under `src/module/`); Rust-side design rules in
+`AGENTS.md`. When a script behaves differently from this reference, read the
+matching module source.

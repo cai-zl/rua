@@ -20,10 +20,10 @@ pub(crate) mod archive;
 pub(crate) mod cache;
 #[cfg(any(feature = "mysql", feature = "pgsql", feature = "sqlite"))]
 pub(crate) mod db;
+#[cfg(feature = "http")]
+pub(crate) mod http;
 #[cfg(feature = "mq")]
 pub(crate) mod mq;
-#[cfg(feature = "net")]
-pub(crate) mod net;
 pub(crate) mod project;
 #[cfg(feature = "rt")]
 pub(crate) mod rt;
@@ -44,10 +44,10 @@ use self::db::mysql::MySqlModule;
 use self::db::pgsql::PgSqlModule;
 #[cfg(feature = "sqlite")]
 use self::db::sqlite::SqliteModule;
+#[cfg(feature = "http")]
+use self::http::HttpModule;
 #[cfg(feature = "mq")]
 use self::mq::{mq::MqModule, mqtt::MqttModule};
-#[cfg(feature = "net")]
-use self::net::http::HttpModule;
 use self::project::ProjectModule;
 #[cfg(feature = "rt")]
 use self::rt::{ext::ExtModule, rt::RtModule, task::TaskModule};
@@ -111,7 +111,7 @@ pub(crate) const BUILTIN: &[(&str, fn(&'static Lua) -> anyhow::Result<()>)] = &[
     (FileModule::NAME, FileModule::registry),
     #[cfg(feature = "archive")]
     (ArchiveModule::NAME, ArchiveModule::registry),
-    #[cfg(feature = "net")]
+    #[cfg(feature = "http")]
     (HttpModule::NAME, HttpModule::registry),
     #[cfg(feature = "socket")]
     (TcpModule::NAME, TcpModule::registry),
@@ -162,7 +162,7 @@ mod test {
             feature = "archive",
             feature = "cache",
             feature = "mq",
-            feature = "net",
+            feature = "http",
             feature = "socket",
             feature = "rt",
             feature = "std",
