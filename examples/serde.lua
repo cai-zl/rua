@@ -13,6 +13,11 @@ print(json_obj["age"])
 -- JSON null 解码为 serde.null (不等于 nil), 比较用 == serde.null
 print(serde.from_json('{"a":null}').a == serde.null)
 
+-- is_json / is_toml / is_yaml / is_xml 校验字符串是否为合法文档: 返回 ok, 非法时附解析器错误原因 (assert 友好)
+print(serde.is_json('{"a": 1}'))
+print(serde.is_json('{"a": }'))
+print(serde.is_toml('a = 1'), serde.is_yaml('a: 1'), serde.is_xml('<a/>'))
+
 local xml = [[
 <?xml version="1.0" encoding="UTF-8"?>
 <obj>

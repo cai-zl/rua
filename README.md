@@ -49,7 +49,7 @@ rua init [--full]   # 已自行建好目录并进入时: 在当前空目录生�
 | `redis` | `cache` | redis 客户端：与 `cache` 同名同参的 get / set / del / has / keys / len / clear（值为 JSON 编码，table 也可存），connect(url, prefix?) / close，断线自动重连；可单独使用，也可作为 `cache` 的后端（`cache.use(redis)`，需已连接；未连接/断线时报错，不回退本地） |
 | `geo` | `std` | 地理计算：geodesic 距离、方位角、目的地坐标 |
 | `log` | `std` | 带本地时间戳的彩色日志：trace / debug / info / warn / error，任意个数、类型参数（table 输出 JSON）；`set_level` / `get_level` 级别过滤；`set_file` 同时追加到文件；`set_time_format` 时间格式（默认 `yyyy-MM-dd HH:mm:ss`）；`log.new(name)` 带前缀、可独立设级别的 logger |
-| `serde` | `std` | table ↔ JSON / XML / TOML / YAML（XML：`@key` 属性、`#text` 文本、数组为重复元素）：to_json / from_json / to_xml / from_xml / to_toml / from_toml / to_yaml / from_yaml；`null` 为 JSON null 标记值（不等于 nil） |
+| `serde` | `std` | table ↔ JSON / XML / TOML / YAML（XML：`@key` 属性、`#text` 文本、数组为重复元素）：to_json / from_json / to_xml / from_xml / to_toml / from_toml / to_yaml / from_yaml；`is_json / is_toml / is_yaml / is_xml(s)` 校验字符串是否为合法文档（返回 `ok, err?`，非法附解析器错误原因）；`null` 为 JSON null 标记值（不等于 nil） |
 | `config` | `std` | 配置文件：`config.load(path, format?)` 按扩展名识别 TOML / YAML（yml）/ INI / JSON，返回 table 并记为当前配置（扩展名识别不出时须显式 format）；`config.get("a.b", default?)` 点分路径取值，缺键返回 default（无则 nil）；由 config-rs 解析，INI 值一律字符串（成对引号去掉、`\\` 为转义、不支持行内注释），TOML datetime 为字符串 |
 | `str` | `std` | split / trim 系列 / starts_with / ends_with / replace（纯文本替换）/ url_encode / url_decode |
 | `list` | `std` | Lua 列表（1 基索引）：push / pop / get / set / insert / remove / clear / to_table |

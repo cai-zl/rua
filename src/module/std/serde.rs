@@ -1,4 +1,5 @@
 use mlua::prelude::*;
+use serde::de::IgnoredAny;
 use serde_json::Value;
 
 use crate::module::LuaModule;
@@ -141,6 +142,10 @@ impl LuaModule for SerdeModule {
         module.set("from_toml", lua.create_function(SerdeModule::from_toml)?)?;
         module.set("to_yaml", lua.create_function(SerdeModule::to_yaml)?)?;
         module.set("from_yaml", lua.create_function(SerdeModule::from_yaml)?)?;
+        module.set("is_json", lua.create_function(SerdeModule::is_json)?)?;
+        module.set("is_toml", lua.create_function(SerdeModule::is_toml)?)?;
+        module.set("is_yaml", lua.create_function(SerdeModule::is_yaml)?)?;
+        module.set("is_xml", lua.create_function(SerdeModule::is_xml)?)?;
         // JSON null 解码为该值 (空指针 lightuserdata), 与 nil 不同: 比较用 == serde.null
         module.set("null", LuaValue::NULL)?;
         lua.register_module(Self::NAME, module)?;
@@ -156,12 +161,16 @@ pub struct XmlElement {
 }
 
 impl XmlElement {
-    // Convert XML string to LuaTable
-    pub fn xml_to_table(lua: &Lua, xml: &str) -> LuaResult<LuaTable> {
+    // XML 字符串 -> 元素树 (from_xml / is_xml 共用)
+    fn parse_str(xml: &str) -> anyhow::Result<XmlElement> {
         let mut reader = quick_xml::Reader::from_str(xml);
         reader.config_mut().trim_text(true);
+        Self::parse_xml(&mut reader)
+    }
 
-        let root = Self::parse_xml(&mut reader)?;
+    // Convert XML string to LuaTable
+    pub fn xml_to_table(lua: &Lua, xml: &str) -> LuaResult<LuaTable> {
+        let root = Self::parse_str(xml)?;
         Self::xml_element_to_table(lua, &root)
     }
 
@@ -174,21 +183,16 @@ impl XmlElement {
         loop {
             match reader.read_event_into(&mut buf)? {
                 quick_xml::events::Event::Start(e) => {
-                    let name = String::from_utf8_lossy(e.name().0).to_string();
-                    let mut attributes = Vec::new();
-                    for attr in e.attributes() {
-                        let attr = attr
-                            .map_err(|err| anyhow::anyhow!("xml attribute parse error: {err}"))?;
-                        let key = String::from_utf8_lossy(attr.key.0).to_string();
-                        let value = String::from_utf8_lossy(&attr.value).to_string();
-                        attributes.push((key, value));
+                    stack.push(Self::start_element(&e)?);
+                }
+                // 自闭合标签 <a/>: quick-xml 只发 Empty 事件 (无 Start/End), 完成后直接入树
+                quick_xml::events::Event::Empty(e) => {
+                    let element = Self::start_element(&e)?;
+                    if let Some(parent) = stack.last_mut() {
+                        parent.children.push(element);
+                    } else {
+                        root = Some(element);
                     }
-                    stack.push(XmlElement {
-                        name,
-                        attributes,
-                        children: Vec::new(),
-                        text: None,
-                    });
                 }
                 quick_xml::events::Event::End(_e) => {
                     if let Some(element) = stack.pop() {
@@ -222,6 +226,24 @@ impl XmlElement {
         }
 
         root.ok_or_else(|| anyhow::anyhow!("Empty XML document"))
+    }
+
+    // Start / Empty 事件共用的元素构造 (解析标签名 + 属性)
+    fn start_element(e: &quick_xml::events::BytesStart<'_>) -> anyhow::Result<XmlElement> {
+        let name = String::from_utf8_lossy(e.name().0).to_string();
+        let mut attributes = Vec::new();
+        for attr in e.attributes() {
+            let attr = attr.map_err(|err| anyhow::anyhow!("xml attribute parse error: {err}"))?;
+            let key = String::from_utf8_lossy(attr.key.0).to_string();
+            let value = String::from_utf8_lossy(&attr.value).to_string();
+            attributes.push((key, value));
+        }
+        Ok(XmlElement {
+            name,
+            attributes,
+            children: Vec::new(),
+            text: None,
+        })
     }
 
     // Convert XmlElement to LuaTable recursively
@@ -296,6 +318,9 @@ mod test {
         assert(arr == '<i>1</i><i>2</i><i>3</i>', arr)
         local c = serde.from_xml('<doc><![CDATA[<raw>&data]]></doc>')
         assert(c['#text'] == '<raw>&data', tostring(c['#text']))
+        -- 自闭合标签: 顶层作根, 嵌套作子节点
+        local sc = serde.from_xml('<root><a x="1"/><b>2</b><d/></root>')
+        assert(sc.a['@x'] == '1' and sc.b['#text'] == '2' and type(sc.d) == 'table')
         "#,
         )
         .exec()?;
@@ -316,6 +341,49 @@ mod test {
         assert(#y == 2 and y[1] == 1 and y[2] == 2)
         local y2 = serde.from_yaml(serde.to_yaml({ k = "v" }))
         assert(y2.k == "v")
+        "#,
+        )
+        .exec()
+        .unwrap();
+    }
+
+    #[test]
+    fn syntax_check_test() {
+        let lua = testing::lua_with::<SerdeModule>();
+        lua.load(
+            r#"
+        local serde = require('serde')
+        -- json
+        assert(serde.is_json('{"a": [1, 2, null], "b": "x"}') == true)
+        assert(serde.is_json('  [1, 2]  ') == true)        -- 首尾空白允许
+        assert(serde.is_json('{}') == true and serde.is_json('null') == true and serde.is_json('42') == true)
+        local ok, err = serde.is_json('{"a": }')
+        assert(ok == false and type(err) == 'string' and #err > 0)
+        assert(serde.is_json('{"a": 1} x') == false)       -- 尾部多余字符
+        assert(serde.is_json('') == false)                 -- 空串
+        assert(serde.is_json('{"a":\xff}') == false)       -- 非法 UTF-8
+        assert(serde.is_json(42) == true)                  -- 数字按 Lua 惯例转 "42" 再解析, 同 from_json
+        assert(not pcall(serde.is_json, {}))               -- 不可转字符串的参数: mlua 类型错误
+        -- toml
+        assert(serde.is_toml('name = "tom"\n[items]\nx = 1') == true)
+        assert(serde.is_toml('') == true)                  -- 空文档是合法 TOML
+        local ok2, err2 = serde.is_toml('a = ')
+        assert(ok2 == false and type(err2) == 'string' and #err2 > 0)
+        assert(serde.is_toml('a = "\xff"') == false)       -- 非法 UTF-8
+        -- yaml
+        assert(serde.is_yaml('a: 1\nb: [x, y]') == true)
+        assert(serde.is_yaml('- a\n- b') == true)
+        assert(serde.is_yaml('') == true)                  -- 空文档 = null
+        assert(serde.is_yaml('a: [1, 2') == false)         -- 未闭合的流式序列
+        assert(serde.is_yaml('a: 1\n---\nb: 2') == false)  -- 多文档, 与 from_yaml 一致
+        -- xml
+        assert(serde.is_xml('<a x="1"><b>hi</b></a>') == true)
+        assert(serde.is_xml('<a></a>') == true)
+        assert(serde.is_xml('<a/>') == true)               -- 自闭合标签
+        assert(serde.is_xml('<a>') == false)               -- 未闭合 (parse_xml 无根 -> Empty XML document)
+        assert(serde.is_xml('<a></b>') == false)           -- 结束标签不匹配
+        assert(serde.is_xml('') == false)                  -- 空文档
+        assert(serde.is_xml('<a>\xff</a>') == false)       -- 非法 UTF-8
         "#,
         )
         .exec()

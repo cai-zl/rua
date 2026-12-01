@@ -300,6 +300,10 @@ local serde = require("serde")
 serde.to_json(t) serde.from_json(s)      -- JSON null <-> serde.null (userdata, ~= nil)
 serde.to_xml(name, t) serde.from_xml(s)  -- @key = attribute, #text = text, arrays = repeated tags
 serde.to_toml(t) serde.from_toml(s) serde.to_yaml(t) serde.from_yaml(s)  -- TOML: no null / datetime
+serde.is_json(s) serde.is_toml(s) serde.is_yaml(s) serde.is_xml(s)
+                                         -- -> ok, err?: syntax-only check (no table built); err is the
+                                         -- parser's message; number args coerce to string (as from_*),
+                                         -- non-coercible args raise; invalid UTF-8 -> false
 
 local config = require("config")
 config.load(path, format?)            -- toml / yaml (yml) / ini / json by extension, else `format`;
@@ -406,6 +410,9 @@ require("<name>")                        -- once `ext` is registered, auto-loads
 - **serde**: mixed tables (array + string keys) serialize as maps with the
   integer keys stringified (JSON/TOML/YAML alike); use pure arrays for
   arrays. JSON null is `serde.null`, compare with `== serde.null`, not nil.
+  `is_*` agree with `from_*` — empty input is valid TOML (empty table) and
+  YAML (null) but invalid JSON / XML; multi-document YAML is invalid for
+  `is_yaml` / `from_yaml`.
 - **cron**: local wall-clock time; a slot missed while the handler was busy
   is not replayed.
 - **archive**: `:len()`/`:files()`/`:save()`/`:read_string()` re-scan the
