@@ -224,10 +224,18 @@ local f = http.multipart(); f:text(k, v); f:file(k, path); f:send(url)
 http.download(url, dest)                     -- streams to file
 -- response: { status_code, status_msg, text, bytes, headers = { lowercase_name = {v1, v2} } }
 --   text = UTF-8 (lossy), bytes = raw body
-local addr = http.serve("127.0.0.1:8080", function(req)  -- req = { method, path, headers = { lowercase = value }, body }
-    return "plain text"                      -- 200, text/plain
-    -- or { status = 201, headers = { ["content-type"] = "application/json" }, body = "..." }
-end)                                         -- -> bound address; handler error -> 500; stops when the script ends
+local r = http.router()                      -- route builder: r:get/post/put/patch/delete/head/all(path, fn)
+r:get("/users/{id}", function(req) return "user " .. req.params.id end)  -- {*rest} = multi-segment tail (last only)
+r:post("/users", function(req)
+    return { status = 201, headers = { ["content-type"] = "application/json" }, body = "..." }
+end)
+local srv = http.serve("127.0.0.1:8080", r, { static_dir = "dist", spa = true })
+srv:addr() srv:close()
+-- req = { method, path, headers = { lowercase = value }, body,
+--          params = { id = "42" } (percent-decoded; empty on catch-all) }
+-- handler returns string (200 text/plain) | { status?, headers?, body? } | nil -> 404; error -> 500; >10 MB body -> 413
+-- miss: route match first, then static files, then SPA index.html (GET/HEAD, no "." in last segment), else 404;
+--       registered path + wrong method -> 405; old form http.serve(addr, fn[, opts]) = single catch-all handler
 
 local tcp = require("tcp")
 tcp.connect(addr, timeout_ms?)         -- -> conn; connect timeout raises on expiry
@@ -397,7 +405,10 @@ require("<name>")                        -- once `ext` is registered, auto-loads
   handle nobody waits on is not reported.
 - **http.serve**: binds the address you pass — keep 127.0.0.1 unless it must
   be reachable; request bodies over 10 MB get 413; the server lives only as
-  long as the script (`rt.wait_ctrl_c()`).
+  long as the script (`rt.wait_ctrl_c()`); route paths use `{id}` (one
+  segment) / `{*rest}` (tail, last segment only), path syntax and route
+  conflicts raise at registration; a miss or a handler returning nil gives
+  404, a registered path with the wrong method gives 405.
 - **tcp/udp**: `tcp.listen` / `udp.bind` bind the address you pass — keep
   127.0.0.1 unless it must be reachable. Reads raise on `timeout_ms` (wrap in
   `pcall`) and `conn:read_line` drops a partial line received before a

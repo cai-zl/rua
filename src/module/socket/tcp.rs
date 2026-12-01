@@ -235,7 +235,7 @@ impl TcpModule {
                 }
             }
         });
-        // 名字含实际端口: 多个 listener 互不替换 (http 的固定名会互相顶掉, 不照抄)
+        // 名字含实际端口: 多个 listener 互不替换
         state.track(&format!("tcp/server/{bound}"), accept.abort_handle());
         Ok(TcpServer {
             addr: bound,

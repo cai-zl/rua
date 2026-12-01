@@ -35,3 +35,12 @@ print(res.status_code)
 
 -- 下载文件(流式写入)
 -- http.download("https://example.com/a.tar.gz", "./a.tar.gz")
+
+-- 内嵌 HTTP 服务器: 路由对象按方法+路径注册 handler, serve 返回句柄 (srv:addr() / srv:close())
+local r = http.router()
+r:get("/api/hello/{name}", function(req) return "hello " .. req.params.name end) -- {*rest} 匹配多段尾部
+r:post("/api/echo", function(req) return { status = 201, body = req.body } end)
+local srv = http.serve("127.0.0.1:8080", r, { static_dir = "./examples" }) -- 未命中路由时回退静态文件/SPA index.html
+print(srv:addr())
+-- 旧写法 (单个 catch-all handler) 仍可用:
+-- local addr = http.serve("127.0.0.1:8080", function(req) return "pong " .. req.method end)
