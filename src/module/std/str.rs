@@ -38,20 +38,6 @@ impl StrModule {
         }
         Ok(s.replace(&from, &to))
     }
-
-    fn url_encode(_: &Lua, s: String) -> mlua::Result<String> {
-        Ok(
-            percent_encoding::utf8_percent_encode(&s, &percent_encoding::NON_ALPHANUMERIC)
-                .to_string(),
-        )
-    }
-
-    fn url_decode(_: &Lua, s: String) -> mlua::Result<String> {
-        percent_encoding::percent_decode_str(&s)
-            .decode_utf8()
-            .map(|v| v.to_string())
-            .map_err(|e| mlua::Error::RuntimeError(format!("invalid percent-encoding: {e}")))
-    }
 }
 
 impl LuaModule for StrModule {
@@ -66,8 +52,6 @@ impl LuaModule for StrModule {
         module.set("starts_with", lua.create_function(Self::starts_with)?)?;
         module.set("ends_with", lua.create_function(Self::ends_with)?)?;
         module.set("replace", lua.create_function(Self::replace)?)?;
-        module.set("url_encode", lua.create_function(Self::url_encode)?)?;
-        module.set("url_decode", lua.create_function(Self::url_decode)?)?;
         lua.register_module(Self::NAME, module)?;
         Ok(())
     }
@@ -96,9 +80,6 @@ mod test {
         -- replace 为纯文本全部替换, from 为空报错
         assert(str.replace('a-b-c', '-', '+') == 'a+b+c')
         assert(not pcall(str.replace, 'x', '', 'y'))
-        -- URL 编解码: 空格编码为 %20
-        assert(str.url_encode('a b&c') == 'a%20b%26c')
-        assert(str.url_decode('a%20b%26c') == 'a b&c')
         "#,
         )
         .exec()

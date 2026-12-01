@@ -55,16 +55,18 @@ use self::rt::{ext::ExtModule, rt::RtModule, task::TaskModule};
 use self::socket::{tcp::TcpModule, udp::UdpModule};
 #[cfg(feature = "std")]
 use self::std::{
-    chan::ChanModule, cmd::CmdModule, config::ConfigModule, file::FileModule, geo::GeoModule,
-    list::ListModule, log::LogModule, serde::SerdeModule, str::StrModule, util::UtilModule,
+    base64::Base64Module, chan::ChanModule, cmd::CmdModule, config::ConfigModule, file::FileModule,
+    geo::GeoModule, hash::HashModule, hex::HexModule, list::ListModule, log::LogModule,
+    path::PathModule, random::RandomModule, serde::SerdeModule, str::StrModule, uri::UriModule,
+    util::UtilModule,
 };
 
 /// 全部内置模块名 (与 feature 无关, 字母序); contract test 据此区分"未编译进本次构建"与"不存在"
 #[cfg(test)]
 pub(crate) const ALL: &[&str] = &[
-    "archive", "cache", "chan", "cmd", "config", "db", "ext", "file", "geo", "http", "list", "log",
-    "mq", "mqtt", "mysql", "pgsql", "project", "redis", "rt", "serde", "sqlite", "str", "task",
-    "tcp", "udp", "util",
+    "archive", "base64", "cache", "chan", "cmd", "config", "db", "ext", "file", "geo", "hash",
+    "hex", "http", "list", "log", "mq", "mqtt", "mysql", "path", "pgsql", "project", "random",
+    "redis", "rt", "serde", "sqlite", "str", "task", "tcp", "udp", "uri", "util",
 ];
 
 /// 内置模块表 (唯一来源): rua lua 按此全量注册, 项目模式按 project.dep 声明按名注册; 未启用的 feature 不在表里
@@ -120,6 +122,18 @@ pub(crate) const BUILTIN: &[(&str, fn(&'static Lua) -> anyhow::Result<()>)] = &[
     (ProjectModule::NAME, ProjectModule::registry),
     #[cfg(feature = "std")]
     (ChanModule::NAME, ChanModule::registry),
+    #[cfg(feature = "std")]
+    (Base64Module::NAME, Base64Module::registry),
+    #[cfg(feature = "std")]
+    (HashModule::NAME, HashModule::registry),
+    #[cfg(feature = "std")]
+    (HexModule::NAME, HexModule::registry),
+    #[cfg(feature = "std")]
+    (PathModule::NAME, PathModule::registry),
+    #[cfg(feature = "std")]
+    (RandomModule::NAME, RandomModule::registry),
+    #[cfg(feature = "std")]
+    (UriModule::NAME, UriModule::registry),
 ];
 
 /// 依次注册全部内置模块, 任一失败则返回带模块名的错误

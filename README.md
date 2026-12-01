@@ -51,9 +51,15 @@ rua init [--full]   # 已自行建好目录并进入时: 在当前空目录生�
 | `log` | `std` | 带本地时间戳的彩色日志：trace / debug / info / warn / error，任意个数、类型参数（table 输出 JSON）；`set_level` / `get_level` 级别过滤；`set_file` 同时追加到文件；`set_time_format` 时间格式（默认 `yyyy-MM-dd HH:mm:ss`）；`log.new(name)` 带前缀、可独立设级别的 logger |
 | `serde` | `std` | table ↔ JSON / XML / TOML / YAML（XML：`@key` 属性、`#text` 文本、数组为重复元素）：to_json / from_json / to_xml / from_xml / to_toml / from_toml / to_yaml / from_yaml；`is_json / is_toml / is_yaml / is_xml(s)` 校验字符串是否为合法文档（返回 `ok, err?`，非法附解析器错误原因）；`null` 为 JSON null 标记值（不等于 nil） |
 | `config` | `std` | 配置文件：`config.load(path, format?)` 按扩展名识别 TOML / YAML（yml）/ INI / JSON，返回 table 并记为当前配置（扩展名识别不出时须显式 format）；`config.get("a.b", default?)` 点分路径取值，缺键返回 default（无则 nil）；由 config-rs 解析，INI 值一律字符串（成对引号去掉、`\\` 为转义、不支持行内注释），TOML datetime 为字符串 |
-| `str` | `std` | split / trim 系列 / starts_with / ends_with / replace（纯文本替换）/ url_encode / url_decode |
+| `str` | `std` | split / trim 系列 / starts_with / ends_with / replace（纯文本替换） |
 | `list` | `std` | Lua 列表（1 基索引）：push / pop / get / set / insert / remove / clear / to_table |
-| `util` | `std` | sleep / uuid / `timestamp_ms` / `now` 本地时间 / `format_time` / `parse_time`（时间格式化与解析）/ md5 / sha256 / hmac_sha256 / 环境变量 get_env / set_env / base64 编解码 / cwd |
+| `util` | `std` | sleep / uuid / `timestamp_ms` / `now` 本地时间 / `format_time` / `parse_time`（时间格式化与解析）/ 环境变量 get_env / set_env / cwd |
+| `uri` | `std` | URI 解析与构造：`parse(s, base?)` → userdata（scheme / host / port / path / query / fragment / username / password 可读写，`:join` / `:query_table` / `:set_query_table` / `:to_string`）；`encode_query` / `decode_query`（数组 → 重复键，重复键 → 数组）；`encode` / `decode` 组件级 percent 编解码 |
+| `base64` | `std` | `encode(s, url_safe?, pad?)` / `decode(s, url_safe?)`，二进制安全，解码兼容带/不带填充 |
+| `hex` | `std` | `encode(s)` / `decode(s)`，小写输出，解码大小写均可，二进制安全 |
+| `hash` | `std` | md5 / sha1 / sha256 / sha512 / hmac_sha1 / hmac_sha256，小写十六进制输出 |
+| `random` | `std` | `bytes(n)` / `int(max)` 或 `int(min, max)`（闭区间均匀）/ `string(n, alphabet?)` |
+| `path` | `std` | 纯词法路径：join / basename / dirname / extname / normalize / is_abs（原生分隔符，不碰文件系统） |
 | `ext` | `rt` | Lua 侧注册自定义模块：`ext.register(name, tbl)`；`ext.load(name, path)` / `ext.reload(name)` 从文件加载（文件 return table）；`ext.list / has / unregister`；内置名与重复注册报错；声明 `ext` 后 `require("<name>")` 按需自动加载 cwd 下 `ext/<name>.lua`（`.` 视作目录分隔，根目录同名文件优先） |
 | `project` | 始终 | 项目清单：`project.dep(name)` 声明依赖、`project.task(name, fn, desc?)` 声明任务（配合 `rua new / add / run / ls`） |
 | `chan` | `std` | 有界队列：`chan.new(capacity?)`，`:send` / `:recv` / `:close`（跨 handler 的生产者/消费者） |

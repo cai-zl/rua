@@ -1,7 +1,5 @@
 use std::time::Duration;
 
-use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD;
 use chrono::{Local, TimeZone as _, Utc};
 use mlua::prelude::*;
 use uuid::Uuid;
@@ -66,28 +64,6 @@ impl UtilModule {
         }
     }
 
-    fn hex(bytes: &[u8]) -> String {
-        bytes.iter().map(|b| format!("{b:02x}")).collect()
-    }
-
-    fn md5(_: &Lua, s: LuaString) -> LuaResult<String> {
-        use md5::Digest as _;
-        Ok(Self::hex(md5::Md5::digest(s.as_bytes()).as_slice()))
-    }
-
-    fn sha256(_: &Lua, s: LuaString) -> LuaResult<String> {
-        use sha2::Digest as _;
-        Ok(Self::hex(sha2::Sha256::digest(s.as_bytes()).as_slice()))
-    }
-
-    fn hmac_sha256(_: &Lua, (key, s): (LuaString, LuaString)) -> LuaResult<String> {
-        use hmac::Mac as _;
-        let mut mac = hmac::Hmac::<sha2::Sha256>::new_from_slice(&*key.as_bytes())
-            .expect("hmac accepts any key length");
-        mac.update(&*s.as_bytes());
-        Ok(Self::hex(mac.finalize().into_bytes().as_slice()))
-    }
-
     fn get_env(_: &Lua, name: String) -> LuaResult<Option<String>> {
         Ok(std::env::var(&name).ok())
     }
@@ -106,17 +82,6 @@ impl UtilModule {
         Ok(())
     }
 
-    fn base64_encode(_: &Lua, data: String) -> LuaResult<String> {
-        Ok(STANDARD.encode(data.as_bytes()))
-    }
-
-    fn base64_decode(lua: &Lua, data: String) -> LuaResult<LuaString> {
-        let bytes = STANDARD
-            .decode(data.as_bytes())
-            .map_err(|e| LuaError::RuntimeError(e.to_string()))?;
-        Ok(lua.create_string(&bytes)?)
-    }
-
     fn cwd(_: &Lua, _: ()) -> LuaResult<String> {
         Ok(std::env::current_dir()?.to_string_lossy().to_string())
     }
@@ -133,13 +98,8 @@ impl LuaModule for UtilModule {
         module.set("now", lua.create_function(Self::now)?)?;
         module.set("get_env", lua.create_function(Self::get_env)?)?;
         module.set("set_env", lua.create_function(Self::set_env)?)?;
-        module.set("base64_encode", lua.create_function(Self::base64_encode)?)?;
-        module.set("base64_decode", lua.create_function(Self::base64_decode)?)?;
         module.set("format_time", lua.create_function(Self::format_time)?)?;
         module.set("parse_time", lua.create_function(Self::parse_time)?)?;
-        module.set("md5", lua.create_function(Self::md5)?)?;
-        module.set("sha256", lua.create_function(Self::sha256)?)?;
-        module.set("hmac_sha256", lua.create_function(Self::hmac_sha256)?)?;
         module.set("cwd", lua.create_function(Self::cwd)?)?;
         lua.register_module(Self::NAME, module)?;
         Ok(())
@@ -171,8 +131,6 @@ mod test {
         assert(not pcall(util.set_env, '', 'x'))
         assert(not pcall(util.set_env, 'A=B', 'x'))
         assert(not pcall(util.set_env, 'A', 'x\0'))
-        assert(util.base64_encode('hello') == 'aGVsbG8=')
-        assert(util.base64_decode('aGVsbG8=') == 'hello')
         assert(type(util.cwd()) == 'string')
         "#,
         )
@@ -181,14 +139,11 @@ mod test {
     }
 
     #[test]
-    fn time_and_hash_vectors() {
+    fn time_vectors() {
         let lua = testing::lua_with::<UtilModule>();
         lua.load(
             r#"
         local util = require('util')
-        assert(util.md5('abc') == '900150983cd24fb0d6963f7d28e17f72')
-        assert(util.sha256('abc') == 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad')
-        assert(util.hmac_sha256('key', 'The quick brown fox jumps over the lazy dog') == 'f7bc83f430538424b13298e6aa6fb143ef4d59a14946175997479dbc2d1a3cd8')
         assert(util.parse_time('2026-01-02T03:04:05+08:00', '%Y-%m-%dT%H:%M:%S%:z') == 1767294245000)
         assert(util.format_time(util.parse_time('2026-01-02 03:04:05'), nil) == '2026-01-02 03:04:05')
         -- 非法格式串报错而不是 panic

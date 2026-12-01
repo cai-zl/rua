@@ -6,7 +6,7 @@ edition = "2024"
 # 目录 = feature: src/module/<目录> 下的模块依赖该目录 feature 上的第三方依赖
 [features]
 default = ["std", "rt"]
-std = ["dep:base64", "dep:config", "dep:colored", "dep:geo", "dep:hmac", "dep:md-5", "dep:percent-encoding", "dep:quick-xml", "dep:serde_yaml_ng", "dep:sha2", "dep:toml"]
+std = ["dep:base64", "dep:config", "dep:colored", "dep:form_urlencoded", "dep:geo", "dep:getrandom", "dep:hex", "dep:hmac", "dep:md-5", "dep:percent-encoding", "dep:quick-xml", "dep:serde_yaml_ng", "dep:sha1", "dep:sha2", "dep:toml", "dep:url"]
 rt = ["dep:cron"]
 archive = ["dep:flate2", "dep:tar", "dep:zip"]
 http = ["dep:axum", "dep:http-body-util", "dep:reqwest", "dep:tower-http"]
@@ -63,6 +63,11 @@ toml = { version = "1", optional = true }
 tower-http = { version = "0.6", default-features = false, features = ["fs"], optional = true }
 serde_yaml_ng = { version = "0.10", optional = true }
 redis = { version = "1.8.3", features = ["tokio-comp", "connection-manager"], optional = true }
+url = { version = "2", optional = true }
+form_urlencoded = { version = "1", optional = true }
+sha1 = { version = "0.10", optional = true }
+hex = { version = "0.4", optional = true }
+getrandom = { version = "0.3", optional = true }
 
 [profile.release]
 strip = true

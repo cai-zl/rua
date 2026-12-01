@@ -2,7 +2,7 @@
 name: rua
 description: >
   Building and running scripted projects with the `rua` runtime — a single
-  self-contained Lua 5.4 binary with 26 built-in modules (file/archive, http,
+  self-contained Lua 5.4 binary with 32 built-in modules (file/archive, http,
   mysql/db/sqlite/pgsql, redis, mqtt + mq facade, task scheduling incl. cron, json/xml/toml/yaml, channels, an
   embedded http server, ...) plus cargo-style project
   tasks (`rua new/run/add/ls`, manifest `rua.lua`). Nothing else to install:
@@ -326,7 +326,6 @@ local str = require("str")
 str.split(s, pat) str.trim(s) str.trim_start(s) str.trim_end(s)
 str.starts_with(s, prefix) str.ends_with(s, suffix)
 str.replace(s, from, to)   -- plain-text replace-all (empty from raises)
-str.url_encode(s) str.url_decode(s)   -- %20 for spaces; encode keeps [A-Za-z0-9] only
 
 local list = require("list")
 local l = list.new()                     -- 1-based; also callable: list()
@@ -357,10 +356,39 @@ l:set_level("error")        -- per-logger threshold; nil follows the global leve
 local util = require("util")
 util.sleep(ms) util.uuid() util.timestamp_ms() util.now()   -- "YYYY-MM-DD HH:MM:SS"
 util.get_env(name) util.set_env(name, value)  -- set_env raises on invalid name/value (empty, '=', NUL)
-util.base64_encode(s) util.base64_decode(s) util.cwd()
+util.cwd()
 util.format_time(ms?, fmt?)      -- local time; ms defaults to now, fmt to "%Y-%m-%d %H:%M:%S"
 util.parse_time(s, fmt?)         -- -> ms; fmt containing %z/%:z/%#z is offset-aware, else local time
-util.md5(s) util.sha256(s) util.hmac_sha256(key, s)   -- lowercase hex
+
+local base64 = require("base64")
+base64.encode(s, url_safe?, pad?)   -- standard alphabet + padding by default; url_safe uses -_
+base64.decode(s, url_safe?)         -- -> byte string; padded or unpadded input both ok; raises "invalid base64: .."
+
+local hex = require("hex")
+hex.encode(s) hex.decode(s)         -- lowercase; decode accepts either case; -> byte string
+
+local hash = require("hash")
+hash.md5(s) hash.sha1(s) hash.sha256(s) hash.sha512(s)   -- lowercase hex; s binary-safe
+hash.hmac_sha1(key, s) hash.hmac_sha256(key, s)
+
+local uri = require("uri")
+uri.parse(s, base?)                 -- -> Uri userdata (WHATWG url parser; relative s needs base; raises "invalid uri: ..")
+u.scheme u.host u.port u.path u.query u.fragment u.username u.password   -- readable + writable; port nil when absent or default
+u:join(rel)                         -- -> new Uri resolved against u
+u:query_table() u:set_query_table(tbl)   -- repeated keys -> array; encode sorts keys; arrays -> repeated keys
+u:to_string()                       -- also tostring(u)
+uri.encode_query(tbl) uri.decode_query(s)   -- form encoding: space -> +; input is the query without "?"
+uri.encode(s) uri.decode(s)         -- percent-encode a component (%20 for spaces; encode keeps [A-Za-z0-9] only)
+
+local random = require("random")
+random.bytes(n)                     -- n random bytes -> byte string
+random.int(max) random.int(min, max)  -- inclusive, uniform
+random.string(n, alphabet?)         -- default A-Za-z0-9
+
+local path = require("path")
+path.join(a, b) path.basename(p) path.dirname(p) path.extname(p) path.normalize(p) path.is_abs(p)
+                                    -- lexical only (never touches the fs); native separators (\ on Windows)
+                                    -- basename/dirname/extname -> nil when absent
 
 local ext = require("ext")
 ext.register(name, tbl)                  -- register a Lua table as require-able module
@@ -434,6 +462,13 @@ require("<name>")                        -- once `ext` is registered, auto-loads
   only surfaces stderr in the error text.
 - **No REPL**: one script/task run per process. Structure projects as
   `rua.lua` tasks + required modules and re-run to iterate.
+- **uri**: WHATWG parser normalizes — host lowercased, default ports dropped
+    (`https://x:443` → `port == nil`), `.`/`..` segments resolved. `encode_query` /
+    `set_query_table` use form encoding (`+` for space) while `uri.encode` uses
+    `%20`. `path`/`query`/`fragment` setters store the string as given —
+    percent-encode components yourself with `uri.encode`.
+- **path**: lexical only; outputs use the native separator, so expect `\` on
+    Windows.
 
 ## Sources of truth
 

@@ -16,9 +16,6 @@ print(str.starts_with("hello.lua", "hello"))
 print(str.ends_with("hello.lua", ".lua"))
 -- 文本替换 (全部替换, 非模式; from 为空报错)
 print(str.replace("a-b-c", "-", "+"))
--- URL 编解码: 空格编码为 %20
-print(str.url_encode("a b&c"))
-print(str.url_decode("a%20b%26c"))
 -- 只去左边/右边空白
 print(str.trim_start(s) .. "|")
 print("|" .. str.trim_end(s))

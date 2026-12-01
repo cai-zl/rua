@@ -2,7 +2,7 @@
 
 ## Project Overview
 
-`rua` is a Rust binary that executes Lua 5.4 scripts (`mlua 0.11`, vendored — Lua C sources compiled at build time). It ships 25 built-in Lua modules (`cache`, `task`, `archive`, `mqtt`, `mysql`, `db`, `sqlite`, `pgsql`, `redis`, `http`, `tcp`, `udp`, `file`, `geo`, `chan`, ...) implemented in Rust, so scripts get task scheduling, messaging, SQL, HTTP, and filesystem access out of the box. Modules live in feature directories under `src/module/` (directory = Cargo feature): `std` + `rt` are the `default` features, `archive` / `http` / `socket` / `mq` / `cache` / `db` (mysql+pgsql+sqlite, each driver separately toggleable) are opt-in via `--features`; `--all-features` builds everything.
+`rua` is a Rust binary that executes Lua 5.4 scripts (`mlua 0.11`, vendored — Lua C sources compiled at build time). It ships 32 built-in Lua modules (`cache`, `task`, `archive`, `mqtt`, `mysql`, `db`, `sqlite`, `pgsql`, `redis`, `http`, `tcp`, `udp`, `file`, `geo`, `chan`, ...) implemented in Rust, so scripts get task scheduling, messaging, SQL, HTTP, and filesystem access out of the box. Modules live in feature directories under `src/module/` (directory = Cargo feature): `std` + `rt` are the `default` features, `archive` / `http` / `socket` / `mq` / `cache` / `db` (mysql+pgsql+sqlite, each driver separately toggleable) are opt-in via `--features`; `--all-features` builds everything.
 
 - Run a script: `cargo run -- lua examples/task.lua` (all built-in modules of the enabled features registered at startup). Project subcommands: `rua new <name>` scaffolds a project, `rua init` scaffolds into the current empty directory, `rua add [<module>]` declares deps, `rua run [<task>] [args...]` runs tasks, `rua ls` lists them; manifest is `rua.lua` (`project.dep` / `project.task`).
 - `examples/*.lua` are the executable usage reference and define each module's Lua API contract — when changing a module, keep its example runnable and in sync.
@@ -29,7 +29,7 @@ rua run/ls:        src/main.rs → project::enter_project() → Context → proj
 
 - `src/main.rs` — entry point: subcommand dispatch (`lua`/`new`/`add`/`run`/`ls`); `Context` is created only for `lua`/`run`/`ls`.
 - `src/core/` — `context.rs` (Context + Lua lifetime, script/task entry points), `state.rs` (`RuntimeState`), `mod.rs`.
-- `src/module/` — `mod.rs` (`LuaModule` trait, `ALL` name list, cfg-gated `BUILTIN` table, `register_module`/`is_builtin`, `testing` helper), `project.rs` (always compiled, no feature), plus one directory per feature: `std/` (chan cmd config file geo list log serde str util), `rt/` (ext rt task), `archive/`, `http/` (client server), `socket/` (tcp udp), `mq/` (mq 门面 + mqtt 后端; future message middleware goes here), `db/` (db mysql pgsql sqlite), `cache/` (cache redis).
+- `src/module/` — `mod.rs` (`LuaModule` trait, `ALL` name list, cfg-gated `BUILTIN` table, `register_module`/`is_builtin`, `testing` helper), `project.rs` (always compiled, no feature), plus one directory per feature: `std/` (base64 chan cmd config file geo hash hex list log path random serde str uri util), `rt/` (ext rt task), `archive/`, `http/` (client server), `socket/` (tcp udp), `mq/` (mq 门面 + mqtt 后端; future message middleware goes here), `db/` (db mysql pgsql sqlite), `cache/` (cache redis).
 - `examples/` — one runnable `.lua` per module; loaded by `rt.lua`: `context_script.lua`.
 - `foo/foo.tar.gz1` — tar.gz fixture read by `examples/file.lua`.
 
@@ -39,7 +39,7 @@ rua run/ls:        src/main.rs → project::enter_project() → Context → proj
 cargo run -- lua examples/task.lua    # run a script (mqtt/mysql examples need live services)
 cargo check                           # fast compile gate (default = std + rt)
 cargo test                            # all inline tests at default features, no external services
-cargo test --all-features             # full-feature test run (contract test covers all 26 examples)
+cargo test --all-features             # full-feature test run (contract test covers all 34 examples)
 cargo check --tests --no-default-features --features sqlite   # per-feature trim check (also: mysql, pgsql, http, mq, archive, cache, socket)
 cargo test module::db::db::test::db_not_bound_test          # single test: module::<目录>::<file>::<testmod>::<fn>
 cargo clippy                          # no repo config; defaults apply
@@ -67,7 +67,7 @@ First build is slow: `mlua` `vendored` compiles Lua 5.4 C sources from scratch (
 
 Priority order: async first; UserData-vs-table second; sync is the exception that must justify itself.
 
-**1. Async is the default.** Anything that can block — network, filesystem, contended locks, `sleep`, child processes, more-than-a-few-ms CPU — must be `lua.create_async_function` / `add_async_method[_mut]`. Only pure-CPU, guaranteed-instant work may use `lua.create_function` (sanctioned sync set: `serde`, `str`, `geo`, `list`, `log`, constructors, `util.*`, `rt.load_func`, `ext.register`, `cmd.spawn`). Rationale: the Lua VM is cooperatively scheduled — one blocking sync call stalls every timer and mqtt callback. When in doubt, make it async.
+**1. Async is the default.** Anything that can block — network, filesystem, contended locks, `sleep`, child processes, more-than-a-few-ms CPU — must be `lua.create_async_function` / `add_async_method[_mut]`. Only pure-CPU, guaranteed-instant work may use `lua.create_function` (sanctioned sync set: `serde`, `str`, `geo`, `list`, `log`, `base64`, `hex`, `hash`, `uri`, `random`, `path`, constructors, `util.*`, `rt.load_func`, `ext.register`, `cmd.spawn`). Rationale: the Lua VM is cooperatively scheduled — one blocking sync call stalls every timer and mqtt callback. When in doubt, make it async.
 
 - Multi-ms or unbounded work additionally runs inside `tokio::task::spawn_blocking` (pattern: `off_thread` in `archive.rs`).
 - Filesystem stats are async too (`tokio::fs::metadata`/`try_exists`) — see `file.is_file`/`is_dir`/`exists`.
@@ -88,13 +88,13 @@ Priority order: async first; UserData-vs-table second; sync is the exception tha
 | Background work | `tokio::spawn` + `track`/`track_auto` + `report_error` | `task.rs::spawn_task`, `rt.rs::schedule` |
 | Resource cleanup | `RuntimeState::on_shutdown` | `mqtt.rs`, `mysql.rs`, `db.rs::register_backend` |
 
-Two deliberate shapes to keep (do not "fix" them): `util` is an intentional grab-bag (time/env/encoding/process) — splitting it fragments the script API; `cache` is process-local KV, sugar over a Lua table with a uniform async entry point — it is not cross-process.
+Two deliberate shapes to keep (do not "fix" them): `util` is an intentional grab-bag (time/env/uuid/process) — splitting it fragments the script API; `cache` is process-local KV, sugar over a Lua table with a uniform async entry point — it is not cross-process.
 
 ## Important Files
 
 - `src/main.rs` — entry point
 - `src/core/context.rs` — Lua creation/leak + script/task execution
-- `src/module/mod.rs` — `LuaModule` trait, `ALL`, cfg-gated `BUILTIN` table; BUILTIN order: `CacheModule, MqttModule, MySqlModule, DbModule, PgSqlModule, SqliteModule, RedisModule, SerdeModule, ConfigModule, UtilModule, LogModule, TaskModule, ListModule, RtModule, ExtModule, StrModule, CmdModule, GeoModule, FileModule, ArchiveModule, HttpModule, TcpModule, UdpModule, ProjectModule, ChanModule`
+- `src/module/mod.rs` — `LuaModule` trait, `ALL`, cfg-gated `BUILTIN` table; BUILTIN order: `CacheModule, MqttModule, MySqlModule, DbModule, PgSqlModule, SqliteModule, RedisModule, SerdeModule, ConfigModule, UtilModule, LogModule, TaskModule, ListModule, RtModule, ExtModule, StrModule, CmdModule, GeoModule, FileModule, ArchiveModule, HttpModule, TcpModule, UdpModule, ProjectModule, ChanModule, Base64Module, HashModule, HexModule, PathModule, RandomModule, UriModule`
 - `Cargo.toml` — `[features]` (directory features + optional deps) + release profile
 - `README.md` — purpose and module list (Chinese)
 - `examples/*.lua` — per-module API reference
@@ -107,7 +107,7 @@ Two deliberate shapes to keep (do not "fix" them): `util` is an intentional grab
 
 ## Testing & QA
 
-- Tests are inline `#[cfg(test)]` modules in: `mod.rs` (`all_names_cover_builtin`: `ALL` ⊇ `BUILTIN`, full-feature equality), `archive/archive.rs`, `cache/cache.rs`, `cache/redis.rs` (offline error paths + JSON codec), `mq/mqtt.rs` (offline error paths + fake-broker reconnect), `mq/mq.rs` (mq 未绑定/绑定校验离线错误), `db/db.rs` (三驱动参数绑定 + db 离线错误, split per driver feature), `db/mysql.rs`, `db/pgsql.rs` (`?` 占位符转换 / `pgsql://` url 改写), `db/sqlite.rs`, `http/client.rs` (offline error paths), `http/server.rs` (loopback serve test), `project.rs`, `rt/ext.rs`, `rt/rt.rs` (offline error paths), `rt/task.rs`, `socket/tcp.rs` (echo loopback + error paths), `socket/udp.rs` (loopback), `std/chan.rs`, `std/cmd.rs`, `std/list.rs`, `std/log.rs`, `std/serde.rs`, `std/config.rs`, `std/str.rs`, `std/util.rs`. All self-contained; none needs a live service. Use `crate::module::testing::lua_with::<XModule>()` for module unit tests. Test path is `module::<目录>::<文件>::<testmod>::<fn>`. Cross-feature tests (e.g. mqtt↔rt, task↔util, project lazy-require) carry `#[cfg(feature)]` so trimmed builds compile. `src/contract_tests.rs` compile-checks every `examples/*.lua` and asserts its `require` names are registered modules, skipping examples whose built-in modules are not compiled into the current build (name in `ALL` but not `BUILTIN`) — update examples whenever a module API changes.
+- Tests are inline `#[cfg(test)]` modules in: `mod.rs` (`all_names_cover_builtin`: `ALL` ⊇ `BUILTIN`, full-feature equality), `archive/archive.rs`, `cache/cache.rs`, `cache/redis.rs` (offline error paths + JSON codec), `mq/mqtt.rs` (offline error paths + fake-broker reconnect), `mq/mq.rs` (mq 未绑定/绑定校验离线错误), `db/db.rs` (三驱动参数绑定 + db 离线错误, split per driver feature), `db/mysql.rs`, `db/pgsql.rs` (`?` 占位符转换 / `pgsql://` url 改写), `db/sqlite.rs`, `http/client.rs` (offline error paths), `http/server.rs` (loopback serve test), `project.rs`, `rt/ext.rs`, `rt/rt.rs` (offline error paths), `rt/task.rs`, `socket/tcp.rs` (echo loopback + error paths), `socket/udp.rs` (loopback), `std/chan.rs`, `std/cmd.rs`, `std/list.rs`, `std/log.rs`, `std/serde.rs`, `std/config.rs`, `std/str.rs`, `std/util.rs`, `std/base64.rs`, `std/hash.rs`, `std/hex.rs`, `std/path.rs`, `std/random.rs`, `std/uri.rs`. All self-contained; none needs a live service. Use `crate::module::testing::lua_with::<XModule>()` for module unit tests. Test path is `module::<目录>::<文件>::<testmod>::<fn>`. Cross-feature tests (e.g. mqtt↔rt, task↔util, project lazy-require) carry `#[cfg(feature)]` so trimmed builds compile. `src/contract_tests.rs` compile-checks every `examples/*.lua` and asserts its `require` names are registered modules, skipping examples whose built-in modules are not compiled into the current build (name in `ALL` but not `BUILTIN`) — update examples whenever a module API changes.
 - No `tests/` integration dir, no `[dev-dependencies]` (tests reuse regular deps).
 - Pattern in tests: `let lua = crate::module::testing::lua_with::<XModule>();` then execute Lua strings via the shared instance.
 - `std/geo.rs` has no tests (geodesic math would need reference values; the rest of the module is a thin wrapper).
