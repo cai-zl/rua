@@ -53,6 +53,42 @@ impl SerdeModule {
         XmlElement::xml_to_table(lua, &xml)
     }
 
+    /// 语法校验: 合法返回 (true, None), 非法返回 (false, Some(解析器错误原因))
+    /// IgnoredAny 只走解析器不建值树; 用 from_slice 而非 from_str: 非法 UTF-8 当作非法文档返回, 而不是在参数转换时抛错
+    fn is_json(_lua: &Lua, s: LuaString) -> LuaResult<(bool, Option<String>)> {
+        Ok(match serde_json::from_slice::<IgnoredAny>(&*s.as_bytes()) {
+            Ok(_) => (true, None),
+            Err(e) => (false, Some(e.to_string())),
+        })
+    }
+
+    fn is_toml(_lua: &Lua, s: LuaString) -> LuaResult<(bool, Option<String>)> {
+        Ok(match toml::from_slice::<IgnoredAny>(&*s.as_bytes()) {
+            Ok(_) => (true, None),
+            Err(e) => (false, Some(e.to_string())),
+        })
+    }
+
+    fn is_yaml(_lua: &Lua, s: LuaString) -> LuaResult<(bool, Option<String>)> {
+        Ok(
+            match serde_yaml_ng::from_slice::<IgnoredAny>(&*s.as_bytes()) {
+                Ok(_) => (true, None),
+                Err(e) => (false, Some(e.to_string())),
+            },
+        )
+    }
+
+    /// XML 与 from_xml 共用 parse_str, 不建 table; 非法 UTF-8 直接判非法
+    fn is_xml(_lua: &Lua, s: LuaString) -> LuaResult<(bool, Option<String>)> {
+        Ok(match s.to_str() {
+            Err(_) => (false, Some("invalid utf-8".to_string())),
+            Ok(xml) => match XmlElement::parse_str(&xml) {
+                Ok(_) => (true, None),
+                Err(e) => (false, Some(e.to_string())),
+            },
+        })
+    }
+
     /// Serializes a value to XML; `@key` becomes an attribute, `#text` becomes
     /// element text, and array tables become repeated elements.
     fn to_xml(_lua: &Lua, (name, value): (String, LuaValue)) -> LuaResult<String> {
