@@ -33,10 +33,12 @@ f()
 --     print("background error [" .. source .. "]: " .. err)
 -- end)
 
+-- 休眠(毫秒): 异步等待, 期间其他 spawn / handler 照常运行
+rt.sleep(10)
+
 -- 并发执行再汇总: spawn 立即返回句柄, fn 在后台运行; :wait 返回 fn 的返回值 (可选超时 ms), :stop 中止
-local util = require("util")
-local a = rt.spawn(function() util.sleep(100) return "a" end)
-local b = rt.spawn(function() util.sleep(100) return "b" end)
+local a = rt.spawn(function() rt.sleep(100) return "a" end)
+local b = rt.spawn(function() rt.sleep(100) return "b" end)
 print(a:wait(), b:wait())
 
 -- 第2个可选参数为传给 fn 的 args 表

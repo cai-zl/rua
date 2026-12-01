@@ -353,11 +353,11 @@ mod task_test {
     use mlua::AnyUserData;
     use mlua::prelude::*;
 
-    #[cfg(feature = "std")]
     use crate::module::LuaModule;
+    use crate::module::rt::rt::RtModule;
     use crate::module::rt::task::TaskModule;
     #[cfg(feature = "std")]
-    use crate::module::std::util::UtilModule;
+    use crate::module::std::time::TimeModule;
     use crate::module::testing;
 
     async fn global_count(lua: &Lua) -> i64 {
@@ -438,18 +438,17 @@ mod task_test {
         assert_eq!(global_count(lua).await, 3);
     }
 
-    #[cfg(feature = "std")]
     #[tokio::test]
     async fn timeout_test() {
         let lua = testing::lua_with::<TaskModule>();
-        UtilModule::registry(lua).unwrap();
+        RtModule::registry(lua).unwrap();
         let start = std::time::Instant::now();
         lua.load(
             r#"
         local task = require('task')
-        local util = require('util')
+        local rt = require('rt')
         -- delay 任务 handler 休眠 5s, 但超时 50ms 即中断
-        local t = task.new('delay', function() util.sleep(5000) end, 10, 50)
+        local t = task.new('delay', function() rt.sleep(5000) end, 10, 50)
         t:start()
         "#,
         )
@@ -464,14 +463,15 @@ mod task_test {
     #[tokio::test]
     async fn slow_handler_keeps_gap_test() {
         let lua = testing::lua_with::<TaskModule>();
-        UtilModule::registry(lua).unwrap();
+        RtModule::registry(lua).unwrap();
+        TimeModule::registry(lua).unwrap();
         lua.load(
             r#"
         stamps = {}
-        local task, util = require('task'), require('util')
+        local task, rt, time = require('task'), require('rt'), require('time')
         t = task.new('loop', function()
-            stamps[#stamps + 1] = util.timestamp_ms()
-            util.sleep(120)
+            stamps[#stamps + 1] = time.timestamp_ms()
+            rt.sleep(120)
         end, 50)
         t:start()
         "#,

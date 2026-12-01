@@ -33,7 +33,7 @@ rua init [--full]   # 已自行建好目录并进入时: 在当前空目录生�
 |---|---|---|
 | `cache` | `cache` | 进程内 KV 缓存：get / set / del / has / keys / len / clear；set 支持可选 TTL（过期惰性删除）。**推荐优先使用**；需要跨进程共享/持久化时 `cache.use(redis)` 切到 redis，调用点不改 |
 | `task` | `rt` | 任务调度：once 用 `run`，loop / delay / cron 用 `start`，支持参数、`repeat_run`、`:stop()` 取消、可选 handler 超时；cron 任务支持表达式（5/6 段，按本地时间）；间隔从上次运行结束起算，handler 慢于间隔也不会背靠背连发 |
-| `rt` | `rt` | 定时执行 `schedule`（返回句柄 `:stop()`，可选超时）、单次执行脚本/函数 `execute`、加载脚本为函数、后台错误钩子 `on_error`、等待 Ctrl+C（`wait_ctrl_c`）、并发执行 `spawn`（后台执行函数，句柄 `:wait` / `:stop`）、退出前钩子 `on_shutdown`、优雅退出 `exit`（可带退出码） |
+| `rt` | `rt` | 定时执行 `schedule`（返回句柄 `:stop()`，可选超时）、单次执行脚本/函数 `execute`、加载脚本为函数、后台错误钩子 `on_error`、等待 Ctrl+C（`wait_ctrl_c`）、并发执行 `spawn`（后台执行函数，句柄 `:wait` / `:stop`）、退出前钩子 `on_shutdown`、优雅退出 `exit`（可带退出码）、休眠 `sleep`（毫秒，异步） |
 | `cmd` | `std` | 外部进程：`exec`（等待并捕获输出）、`run`（等待并实时透传输出）、`output`（返回 code / stdout / stderr，非零不报错）、`spawn`（后台执行，返回句柄 `pid / wait / kill / exit_code`）；`cmd.new(prog)` 构造器：`arg / args / cwd / env` + `exec / run / spawn / output` |
 | `file` | `std` | 文本与二进制读写（`read_bytes` / `write_bytes`）、元信息 `metadata`、读写删、目录操作 |
 | `archive` | `archive` | tar.gz / zip 读取解包：`read_tar_gz` / `read_zip`，单文件提取与整体解压 |
@@ -53,12 +53,13 @@ rua init [--full]   # 已自行建好目录并进入时: 在当前空目录生�
 | `config` | `std` | 配置文件：`config.load(path, format?)` 按扩展名识别 TOML / YAML（yml）/ INI / JSON，返回 table 并记为当前配置（扩展名识别不出时须显式 format）；`config.get("a.b", default?)` 点分路径取值，缺键返回 default（无则 nil）；由 config-rs 解析，INI 值一律字符串（成对引号去掉、`\\` 为转义、不支持行内注释），TOML datetime 为字符串 |
 | `str` | `std` | split / trim 系列 / starts_with / ends_with / replace（纯文本替换） |
 | `list` | `std` | Lua 列表（1 基索引）：push / pop / get / set / insert / remove / clear / to_table |
-| `util` | `std` | sleep / uuid / `timestamp_ms` / `now` 本地时间 / `format_time` / `parse_time`（时间格式化与解析）/ 环境变量 get_env / set_env / cwd |
+| `time` | `std` | 本地时间：`now`（YYYY-MM-DD HH:MM:SS）/ `timestamp_ms` / `format(ms?, fmt?)` / `parse(s, fmt?)`（chrono strftime，fmt 缺省 `%Y-%m-%d %H:%M:%S`；parse 的 fmt 含 %z 时按带时区偏移解析） |
+| `env` | `std` | 进程环境：`get(name)` / `set(name, value)`（非法名或值报错）/ `cwd()` |
 | `uri` | `std` | URI 解析与构造：`parse(s, base?)` → userdata（scheme / host / port / path / query / fragment / username / password 可读写，`:join` / `:query_table` / `:set_query_table` / `:to_string`）；`encode_query` / `decode_query`（数组 → 重复键，重复键 → 数组）；`encode` / `decode` 组件级 percent 编解码 |
 | `base64` | `std` | `encode(s, url_safe?, pad?)` / `decode(s, url_safe?)`，二进制安全，解码兼容带/不带填充 |
 | `hex` | `std` | `encode(s)` / `decode(s)`，小写输出，解码大小写均可，二进制安全 |
 | `hash` | `std` | md5 / sha1 / sha256 / sha512 / hmac_sha1 / hmac_sha256，小写十六进制输出 |
-| `random` | `std` | `bytes(n)` / `int(max)` 或 `int(min, max)`（闭区间均匀）/ `string(n, alphabet?)` |
+| `random` | `std` | `bytes(n)` / `int(max)` 或 `int(min, max)`（闭区间均匀）/ `string(n, alphabet?)` / `uuid()`（uuid v4） |
 | `path` | `std` | 纯词法路径：join / basename / dirname / extname / normalize / is_abs（原生分隔符，不碰文件系统） |
 | `ext` | `rt` | Lua 侧注册自定义模块：`ext.register(name, tbl)`；`ext.load(name, path)` / `ext.reload(name)` 从文件加载（文件 return table）；`ext.list / has / unregister`；内置名与重复注册报错；声明 `ext` 后 `require("<name>")` 按需自动加载 cwd 下 `ext/<name>.lua`（`.` 视作目录分隔，根目录同名文件优先） |
 | `project` | 始终 | 项目清单：`project.dep(name)` 声明依赖、`project.task(name, fn, desc?)` 声明任务（配合 `rua new / add / run / ls`） |
@@ -144,7 +145,7 @@ impl LuaModule for MyModule {
 
 ### 设计规范（强制）
 
-- **异步优先**：涉及 IO / 网络 / 锁 / sleep / 可能阻塞的函数一律 `create_async_function`；仅纯 CPU、确定瞬时的操作允许 `create_function`（`serde` / `str` / `geo` / `list` / `log` / 构造器 / `util.*`）。
+- **异步优先**：涉及 IO / 网络 / 锁 / sleep / 可能阻塞的函数一律 `create_async_function`；仅纯 CPU、确定瞬时的操作允许 `create_function`（`serde` / `str` / `geo` / `list` / `log` / 构造器 / `time.*` / `env.*`）。
 - **UserData 判定**：构造器返回、脚本会持续调用的"句柄"用 userdata + 方法（`task.new` / `list.new` / `http.multipart`）；无状态服务用模块表函数（`mqtt.init` / `file.*`）。
 - **后台任务**：所有 `tokio::spawn` 必须登记进 `RuntimeState`，被吞掉的失败必须走 `report_error`；持有资源的模块在 `on_shutdown` 注册清理。
 - 完整规则与判定表见 [AGENTS.md](AGENTS.md) 的 *Module Design Rules*。

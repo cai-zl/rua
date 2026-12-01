@@ -16,7 +16,7 @@ log.info("filtered out")
 log.warn("visible")
 log.set_level("trace")
 
--- 时间格式: chrono strftime 写法, 默认 "%Y-%m-%d %H:%M:%S" (同 util.now()); 传 nil 恢复默认
+-- 时间格式: chrono strftime 写法, 默认 "%Y-%m-%d %H:%M:%S" (同 time.now()); 传 nil 恢复默认
 log.set_time_format("%Y/%m/%d %H:%M:%S")
 log.info("custom time format")
 log.set_time_format(nil)

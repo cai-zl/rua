@@ -1,6 +1,5 @@
-local task      = require("task")
-local rt   = require("rt")
-local util = require("util")
+local task = require("task")
+local rt = require("rt")
 
 -- 所有类型的任务都可自由选择是否传递参数
 -- once 任务用 :run() 立即执行; loop/delay 任务用 :start() 启动后台调度, :stop() 停止
@@ -61,7 +60,7 @@ task.new("loop", function()
     hits = hits + 1
     return hits < 3 -- 跑满 3 次自动结束
 end, 100):start()
-util.sleep(500)
+rt.sleep(500)
 print("hits:", hits) -- 输出 hits: 3
 
 rt.wait_ctrl_c()

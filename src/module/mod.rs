@@ -55,18 +55,18 @@ use self::rt::{ext::ExtModule, rt::RtModule, task::TaskModule};
 use self::socket::{tcp::TcpModule, udp::UdpModule};
 #[cfg(feature = "std")]
 use self::std::{
-    base64::Base64Module, chan::ChanModule, cmd::CmdModule, config::ConfigModule, file::FileModule,
-    geo::GeoModule, hash::HashModule, hex::HexModule, list::ListModule, log::LogModule,
-    path::PathModule, random::RandomModule, serde::SerdeModule, str::StrModule, uri::UriModule,
-    util::UtilModule,
+    base64::Base64Module, chan::ChanModule, cmd::CmdModule, config::ConfigModule, env::EnvModule,
+    file::FileModule, geo::GeoModule, hash::HashModule, hex::HexModule, list::ListModule,
+    log::LogModule, path::PathModule, random::RandomModule, serde::SerdeModule, str::StrModule,
+    time::TimeModule, uri::UriModule,
 };
 
 /// 全部内置模块名 (与 feature 无关, 字母序); contract test 据此区分"未编译进本次构建"与"不存在"
 #[cfg(test)]
 pub(crate) const ALL: &[&str] = &[
-    "archive", "base64", "cache", "chan", "cmd", "config", "db", "ext", "file", "geo", "hash",
-    "hex", "http", "list", "log", "mq", "mqtt", "mysql", "path", "pgsql", "project", "random",
-    "redis", "rt", "serde", "sqlite", "str", "task", "tcp", "udp", "uri", "util",
+    "archive", "base64", "cache", "chan", "cmd", "config", "db", "env", "ext", "file", "geo",
+    "hash", "hex", "http", "list", "log", "mq", "mqtt", "mysql", "path", "pgsql", "project",
+    "random", "redis", "rt", "serde", "sqlite", "str", "task", "tcp", "time", "udp", "uri",
 ];
 
 /// 内置模块表 (唯一来源): rua lua 按此全量注册, 项目模式按 project.dep 声明按名注册; 未启用的 feature 不在表里
@@ -92,7 +92,9 @@ pub(crate) const BUILTIN: &[(&str, fn(&'static Lua) -> anyhow::Result<()>)] = &[
     #[cfg(feature = "std")]
     (ConfigModule::NAME, ConfigModule::registry),
     #[cfg(feature = "std")]
-    (UtilModule::NAME, UtilModule::registry),
+    (TimeModule::NAME, TimeModule::registry),
+    #[cfg(feature = "std")]
+    (EnvModule::NAME, EnvModule::registry),
     #[cfg(feature = "std")]
     (LogModule::NAME, LogModule::registry),
     #[cfg(feature = "rt")]

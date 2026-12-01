@@ -2,7 +2,7 @@
 name: rua
 description: >
   Building and running scripted projects with the `rua` runtime — a single
-  self-contained Lua 5.4 binary with 32 built-in modules (file/archive, http,
+  self-contained Lua 5.4 binary with 33 built-in modules (file/archive, http,
   mysql/db/sqlite/pgsql, redis, mqtt + mq facade, task scheduling incl. cron, json/xml/toml/yaml, channels, an
   embedded http server, ...) plus cargo-style project
   tasks (`rua new/run/add/ls`, manifest `rua.lua`). Nothing else to install:
@@ -140,7 +140,7 @@ rua run                # project default task (cwd anywhere inside the project)
   delay-only; `:stop()` cancels.
 - **Deletion verbs**: KV `cache.del`; filesystem/list `remove*`.
 - **KV: reach for `cache` first** — process-local, no service needed. Keep those calls and switch an existing script to redis with `cache.use(redis)` (needs a connected `redis`); `require("redis")` also works standalone (same 7 functions, JSON values).
-- **Env pairs** `util.get_env` / `util.set_env`; exit-wait is
+- **Env pairs** `env.get` / `env.set`; exit-wait is
   `rt.wait_ctrl_c()`, exit-with-code is `rt.exit(code)`.
 - **`len` means count** everywhere (cache/list `len`, archive `:len` — entry
   count, never bytes).
@@ -201,6 +201,7 @@ h:wait(timeout_ms?)                -- fn's return values; raises fn errors / tim
 h:stop()
 rt.exit(code?)                     -- graceful exit with code (default 0); never os.exit
 rt.wait_ctrl_c()                   -- returns on Ctrl+C (SIGTERM on Unix)
+rt.sleep(ms)                       -- async; other handlers / spawns keep running
 
 local file = require("file")
 file.write_string(p, s) file.append_string(p, s) file.read_string(p)
@@ -353,12 +354,14 @@ local l = log.new("http")   -- named logger: "[http]" prefix on lines
 l:info(...)                 -- same five level methods
 l:set_level("error")        -- per-logger threshold; nil follows the global level
 
-local util = require("util")
-util.sleep(ms) util.uuid() util.timestamp_ms() util.now()   -- "YYYY-MM-DD HH:MM:SS"
-util.get_env(name) util.set_env(name, value)  -- set_env raises on invalid name/value (empty, '=', NUL)
-util.cwd()
-util.format_time(ms?, fmt?)      -- local time; ms defaults to now, fmt to "%Y-%m-%d %H:%M:%S"
-util.parse_time(s, fmt?)         -- -> ms; fmt containing %z/%:z/%#z is offset-aware, else local time
+local time = require("time")
+time.now() time.timestamp_ms()    -- "YYYY-MM-DD HH:MM:SS" (local) / ms since epoch
+time.format(ms?, fmt?)            -- local time; ms defaults to now, fmt to "%Y-%m-%d %H:%M:%S"
+time.parse(s, fmt?)               -- -> ms; fmt containing %z/%:z/%#z is offset-aware, else local time
+
+local env = require("env")
+env.get(name) env.set(name, value)  -- set raises on invalid name/value (empty, '=', NUL)
+env.cwd()
 
 local base64 = require("base64")
 base64.encode(s, url_safe?, pad?)   -- standard alphabet + padding by default; url_safe uses -_
@@ -384,6 +387,7 @@ local random = require("random")
 random.bytes(n)                     -- n random bytes -> byte string
 random.int(max) random.int(min, max)  -- inclusive, uniform
 random.string(n, alphabet?)         -- default A-Za-z0-9
+random.uuid()                       -- uuid v4 string
 
 local path = require("path")
 path.join(a, b) path.basename(p) path.dirname(p) path.extname(p) path.normalize(p) path.is_abs(p)

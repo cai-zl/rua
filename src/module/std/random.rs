@@ -1,5 +1,6 @@
 use getrandom::fill;
 use mlua::prelude::*;
+use uuid::Uuid;
 
 use crate::module::LuaModule;
 
@@ -71,6 +72,11 @@ impl RandomModule {
         }
         Ok(s)
     }
+
+    /// uuid v4
+    fn uuid(_: &Lua, _: ()) -> LuaResult<String> {
+        Ok(Uuid::new_v4().to_string())
+    }
 }
 
 impl LuaModule for RandomModule {
@@ -81,6 +87,7 @@ impl LuaModule for RandomModule {
         module.set("bytes", lua.create_function(Self::bytes)?)?;
         module.set("int", lua.create_function(Self::int)?)?;
         module.set("string", lua.create_function(Self::string)?)?;
+        module.set("uuid", lua.create_function(Self::uuid)?)?;
         lua.register_module(Self::NAME, module)?;
         Ok(())
     }
@@ -115,6 +122,8 @@ mod test {
         assert(random.string(8, 'ab'):match('^[ab]+$'))
         assert(not pcall(random.string, 1, ''))
         assert(not pcall(random.string, -1))
+        assert(#random.uuid() == 36)
+        assert(random.uuid() ~= random.uuid())
         "#,
         )
         .exec()

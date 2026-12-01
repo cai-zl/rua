@@ -34,7 +34,7 @@ static LEVEL: AtomicU8 = AtomicU8::new(0);
 /// 文件 sink, 未设置时为 None
 static FILE: Mutex<Option<File>> = Mutex::new(None);
 
-/// 默认时间格式 (chrono strftime), 与 util.now() 一致
+/// 默认时间格式 (chrono strftime), 与 time.now() 一致
 const DEFAULT_TIME_FORMAT: &str = "%Y-%m-%d %H:%M:%S";
 /// 自定义时间格式, None 即默认
 static TIME_FORMAT: RwLock<Option<String>> = RwLock::new(None);

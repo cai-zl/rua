@@ -1,8 +1,9 @@
-//! 语言/系统基础: 字符串、列表、编解码(base64/hex/uri)、哈希、随机、路径、地理、日志、工具、通道、进程、文件
+//! 语言/系统基础: 字符串、列表、编解码(base64/hex/uri)、哈希、随机、路径、地理、日志、时间、环境、通道、进程、文件
 pub(crate) mod base64;
 pub(crate) mod chan;
 pub(crate) mod cmd;
 pub(crate) mod config;
+pub(crate) mod env;
 pub(crate) mod file;
 pub(crate) mod geo;
 pub(crate) mod hash;
@@ -13,5 +14,5 @@ pub(crate) mod path;
 pub(crate) mod random;
 pub(crate) mod serde;
 pub(crate) mod str;
+pub(crate) mod time;
 pub(crate) mod uri;
-pub(crate) mod util;

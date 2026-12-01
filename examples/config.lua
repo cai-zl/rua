@@ -2,9 +2,9 @@
 -- config.get("a.b", default?) 按点分路径取值, 缺键返回 default (无则 nil); 未 load 前 get 报错
 local config = require("config")
 local file = require("file")
-local util = require("util")
+local env = require("env")
 
-local dir = util.get_env("TEMP") or util.get_env("TMPDIR") or "/tmp"
+local dir = env.get("TEMP") or env.get("TMPDIR") or "/tmp"
 local function write(name, text)
     local path = dir .. "/rua_config_" .. name
     file.write_string(path, text)

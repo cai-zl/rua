@@ -91,6 +91,12 @@ impl RtModule {
         Ok(())
     }
 
+    /// 休眠(毫秒); 异步等待, 期间其他 handler / spawn 照常运行
+    async fn sleep(_: Lua, timeout: u64) -> LuaResult<()> {
+        tokio::time::sleep(Duration::from_millis(timeout)).await;
+        Ok(())
+    }
+
     /// 并发执行函数并立即返回句柄; :wait 取 fn 的返回值 (可选超时 ms), :stop 中止
     fn spawn(lua: &Lua, (func, args): (LuaFunction, Option<LuaTable>)) -> LuaResult<AnyUserData> {
         let state = RuntimeState::get(lua);
@@ -184,6 +190,7 @@ impl LuaModule for RtModule {
         module.set("execute", lua.create_async_function(Self::execute)?)?;
         module.set("load_func", lua.create_function(Self::load_func)?)?;
         module.set("wait_ctrl_c", lua.create_async_function(Self::wait_ctrl_c)?)?;
+        module.set("sleep", lua.create_async_function(Self::sleep)?)?;
         module.set("spawn", lua.create_function(Self::spawn)?)?;
         module.set("exit", lua.create_async_function(Self::exit)?)?;
         module.set(
@@ -209,6 +216,8 @@ impl LuaModule for RtModule {
 
 #[cfg(test)]
 mod test {
+    use std::time::Duration;
+
     use crate::module::rt::rt::RtModule;
     use crate::module::testing;
 
@@ -257,5 +266,16 @@ mod test {
         .exec_async()
         .await
         .unwrap();
+    }
+
+    #[tokio::test]
+    async fn sleep_test() {
+        let lua = testing::lua_with::<RtModule>();
+        let start = std::time::Instant::now();
+        lua.load("require('rt').sleep(50)")
+            .exec_async()
+            .await
+            .unwrap();
+        assert!(start.elapsed() >= Duration::from_millis(50));
     }
 }
