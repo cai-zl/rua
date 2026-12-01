@@ -18,10 +18,11 @@ cargo run --all-features -- lua examples/archive.lua
 项目模式（cargo/xmake 风格）：清单为项目根的 `rua.lua`，`project.dep` 声明依赖的内置模块（按需加载），`project.task` 声明任务。
 
 ```bash
-rua new demo        # 生成 demo/rua.lua + demo/src/main.lua
+rua new demo        # 生成 demo/rua.lua + demo/main.lua + demo/src/app.lua；--full 生成完整目录（etc/config.toml / src / ext / tests / scripts）
 cd demo
 rua add http        # 追加 project.dep("http")；不带模块名则列出可选模块
 rua run             # 执行任务（无任务名执行 default）；rua ls 列出任务
+rua init [--full]   # 已自行建好目录并进入时: 在当前空目录生成同套骨架 (目录非空则拒绝)
 ```
 
 ## 模块一览
@@ -51,7 +52,7 @@ rua run             # 执行任务（无任务名执行 default）；rua ls 列�
 | `str` | `std` | split / trim 系列 / starts_with / ends_with / replace（纯文本替换）/ url_encode / url_decode |
 | `list` | `std` | Lua 列表（1 基索引）：push / pop / get / set / insert / remove / clear / to_table |
 | `util` | `std` | sleep / uuid / `timestamp_ms` / `now` 本地时间 / `format_time` / `parse_time`（时间格式化与解析）/ md5 / sha256 / hmac_sha256 / 环境变量 get_env / set_env / base64 编解码 / cwd |
-| `ext` | `rt` | Lua 侧注册自定义模块：`ext.register(name, tbl)`；`ext.load(name, path)` / `ext.reload(name)` 从文件加载（文件 return table）；`ext.list / has / unregister`；内置名与重复注册报错 |
+| `ext` | `rt` | Lua 侧注册自定义模块：`ext.register(name, tbl)`；`ext.load(name, path)` / `ext.reload(name)` 从文件加载（文件 return table）；`ext.list / has / unregister`；内置名与重复注册报错；声明 `ext` 后 `require("<name>")` 按需自动加载 cwd 下 `ext/<name>.lua`（`.` 视作目录分隔，根目录同名文件优先） |
 | `project` | 始终 | 项目清单：`project.dep(name)` 声明依赖、`project.task(name, fn, desc?)` 声明任务（配合 `rua new / add / run / ls`） |
 | `chan` | `std` | 有界队列：`chan.new(capacity?)`，`:send` / `:recv` / `:close`（跨 handler 的生产者/消费者） |
 

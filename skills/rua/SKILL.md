@@ -23,7 +23,8 @@ incl. cron, JSON/XML/TOML/YAML, channels, geo, logging) compiled in. Assume `rua
 
 ```
 rua lua <script.lua> [args...]   run a script; args -> global `arg`; all modules registered at startup
-rua new <name>                scaffold <name>/rua.lua + <name>/src/main.lua
+rua new <name> [--full]       scaffold <name>/rua.lua + <name>/main.lua + <name>/src/app.lua; --full adds etc/config.toml (config.load), ext/ (require("<name>") auto-loads ext/<name>.lua), tests/ (task `test`), scripts/, README.md, .gitignore
+rua init [--full]              scaffold into the current directory; refuses unless it is empty
 rua add [<module>]            append project.dep("<module>") to rua.lua; no name: list modules
 rua run [<task>] [args...]    run a task from rua.lua (no task name: task `default`)
 rua ls                        list tasks (definition order)
@@ -47,7 +48,8 @@ rua ls                        list tasks (definition order)
 ```
 myproject/
   rua.lua             manifest: project.dep + project.task
-  src/main.lua        default task's entry script
+  main.lua            default task's entry script (require("src.app"))
+  src/app.lua         business modules: require("src.<name>")
 ```
 
 A scaffolded `rua.lua`:
@@ -59,8 +61,8 @@ project.dep("rt")
 local rt = require("rt")
 
 project.task("default", function(args)
-    return rt.execute("src/main.lua")
-end, "运行 src/main.lua")
+    return rt.execute("main.lua")
+end, "运行 main.lua")
 ```
 
 - **Dependencies**: `project.dep(name)` declares a built-in module; it must
@@ -78,6 +80,10 @@ end, "运行 src/main.lua")
 - Local modules: `require("lib")` searches the script's own directory first
   (prepended to `package.path` at startup), then the cwd; `dofile`/`loadfile`,
   `rt.execute`/`rt.load_func` still load by cwd-relative path.
+- `--full` scaffold: adds `etc/config.toml` (`config.load(path)` + `config.get("a.b")`),
+  `ext/` (one table per file; once `ext` is registered, `require("<name>")` lazily
+  loads `ext/<name>.lua`, `ext.reload` hot-reloads), `tests/` (`rua run test` runs
+  every `tests/test_*.lua`, failing files exit 1), `scripts/`, `README.md`, `.gitignore`.
 
 ## Running & debugging
 
@@ -309,6 +315,8 @@ local ext = require("ext")
 ext.register(name, tbl)                  -- register a Lua table as require-able module
 ext.load(name, path) ext.reload(name)    -- file must `return table`; path is cwd-relative
 ext.list() ext.has(name) ext.unregister(name)   -- built-in names and duplicates raise
+require("<name>")                        -- once `ext` is registered, auto-loads cwd `ext/<name>.lua` on demand
+                                         -- (dots in the name = directories); root ./<name>.lua wins; ext.reload works
 ```
 
 ## Gotchas

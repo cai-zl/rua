@@ -89,17 +89,82 @@ impl ProjectModule {
         Ok(manifest)
     }
 
-    /// 生成项目骨架: <name>/rua.lua + <name>/src/main.lua
-    pub(crate) fn scaffold(name: &str) -> anyhow::Result<()> {
+    fn layout_suffix(full: bool) -> &'static str {
+        if full { " (full layout)" } else { "" }
+    }
+
+    /// 生成项目骨架: 简单目录 <name>/rua.lua + main.lua + src/app.lua; full 在此基础上追加 config.toml/ext/tests/scripts/README/.gitignore
+    pub(crate) fn scaffold(name: &str, full: bool) -> anyhow::Result<()> {
         let root = Path::new(name);
         if root.exists() {
             anyhow::bail!("directory `{name}` already exists");
         }
-        std::fs::create_dir_all(root.join("src"))?;
-        std::fs::write(root.join("rua.lua"), MANIFEST)?;
-        std::fs::write(root.join("src/main.lua"), MAIN)?;
-        println!("created `{name}`; try: cd {name} && rua run");
+        Self::write_scaffold(root, full)?;
+        println!(
+            "created `{name}`{}; try: cd {name} && rua run",
+            Self::layout_suffix(full)
+        );
         Ok(())
+    }
+
+    /// rua init: 在当前 (空) 目录生成同套骨架; 目录非空即拒绝, 不写任何文件
+    pub(crate) fn init(dir: &Path, full: bool) -> anyhow::Result<()> {
+        let entries: Vec<String> = std::fs::read_dir(dir)?
+            .map(|e| e.map(|e| e.file_name().to_string_lossy().into_owned()))
+            .collect::<std::io::Result<_>>()?;
+        if !entries.is_empty() {
+            let shown = entries
+                .iter()
+                .take(5)
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(", ");
+            anyhow::bail!(
+                "current directory is not empty ({} entries: {shown}); rua init requires an empty directory",
+                entries.len()
+            );
+        }
+        let name = Self::write_scaffold(dir, full)?;
+        println!(
+            "created `{name}`{}; try: rua run",
+            Self::layout_suffix(full)
+        );
+        Ok(())
+    }
+
+    /// 写入骨架文件, 返回 <name> (取末级目录名: rua new a/b/demo → demo)
+    fn write_scaffold(root: &Path, full: bool) -> anyhow::Result<String> {
+        let display = root
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let mut files = vec![
+            (
+                "rua.lua",
+                if full { MANIFEST_FULL } else { MANIFEST }.to_string(),
+            ),
+            ("main.lua", if full { MAIN_FULL } else { MAIN }.to_string()),
+            ("src/app.lua", if full { APP_FULL } else { APP }.to_string()),
+        ];
+        if full {
+            files.extend([
+                ("etc/config.toml", CONFIG_TOML.replace("<name>", &display)),
+                ("ext/hello.lua", HELLO_EXT.to_string()),
+                ("tests/run.lua", TEST_RUN.to_string()),
+                ("tests/test_app.lua", TEST_APP.to_string()),
+                ("scripts/hello.lua", SCRIPT.to_string()),
+                ("README.md", README.replace("<name>", &display)),
+                (".gitignore", GITIGNORE.to_string()),
+            ]);
+        }
+        for (rel, content) in files {
+            let path = root.join(rel);
+            if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+                std::fs::create_dir_all(parent)?;
+            }
+            std::fs::write(path, content)?;
+        }
+        Ok(display)
     }
 
     /// rua add <module>: 校验名字后把 project.dep("<module>") 追加到项目清单
@@ -235,13 +300,149 @@ local rt = require("rt")
 
 -- 不带任务名时执行 default; args 为任务名之后的参数 (1 基数组)
 project.task("default", function(args)
-    return rt.execute("src/main.lua")
-end, "运行 src/main.lua")
+    return rt.execute("main.lua")
+end, "运行 main.lua")
 "#;
 
 const MAIN: &str = r#"local log = require("log")
+local app = require("src.app")
 
-log.info("hello from rua")
+log.info(app.hello())
+"#;
+
+const MANIFEST_FULL: &str = r#"-- 项目清单: project.dep 声明依赖的内置模块 (必须写在对应 require 之前, `rua add <module>` 可追加)
+local project = require("project")
+project.dep("log")
+project.dep("rt")
+project.dep("ext")
+project.dep("config")
+project.dep("file")
+local rt = require("rt")
+-- 声明 ext 后 require("<name>") 按需自动加载 ext/<name>.lua (文件 return 一个 table), ext.reload("<name>") 热重载
+require("ext")
+
+-- 不带任务名时执行 default; args 为任务名之后的参数 (1 基数组)
+project.task("default", function(args)
+    return rt.execute("main.lua")
+end, "运行 main.lua")
+
+project.task("test", function()
+    return rt.execute("tests/run.lua")
+end, "运行 tests/test_*.lua")
+"#;
+
+const MAIN_FULL: &str = r#"local log = require("log")
+local config = require("config")
+local app = require("src.app")
+
+-- 格式按扩展名识别: .toml / .yaml .yml / .ini / .json; 也可 config.load(path, "toml") 显式指定
+config.load("etc/config.toml")
+
+log.info(app.welcome(config.get("name")))
+log.info(string.format("server %s:%d, redis db %d",
+    config.get("server.host"), config.get("server.port"), config.get("redis.db")))
+"#;
+
+const CONFIG_TOML: &str = r#"# 项目配置: config.load("etc/config.toml") 加载, config.get("a.b") 点分路径取值; 也支持 .yaml / .ini / .json
+name = "<name>"
+
+[server]
+host = "127.0.0.1"
+port = 8080
+
+[redis]
+url = "redis://127.0.0.1:6379"
+db = 0
+"#;
+
+const APP: &str = r#"-- 业务模块: 以 src. 为前缀引用, 如 require("src.app"); 同级模块写 require("src.<同级名>")
+local app = {}
+
+function app.hello()
+    return "hello from rua"
+end
+
+return app
+"#;
+
+const APP_FULL: &str = r#"-- 业务模块: 以 src. 为前缀引用, 如 require("src.app"); 同级模块写 require("src.<同级名>")
+local hello = require("hello") -- 扩展模块: require 时自动从 ext/hello.lua 加载
+
+local app = {}
+
+function app.welcome(name)
+    return hello.greet(name)
+end
+
+return app
+"#;
+
+const HELLO_EXT: &str = r#"-- 扩展模块 (可跨项目复用): 文件 return 一个 table; 项目声明 ext 依赖后 require("<文件名>") 自动加载
+local hello = {}
+
+function hello.greet(name)
+    return "hello from " .. name
+end
+
+return hello
+"#;
+
+const TEST_RUN: &str = r#"-- 测试入口 (rua run test): 依次执行 tests/test_*.lua, 汇总后任一失败则报错退出
+local file = require("file")
+
+local passed, failed = 0, 0
+for _, name in ipairs(file.read_dir("tests")) do
+    if name:match("^test_.*%.lua$") then
+        local ok, err = pcall(dofile, "tests/" .. name)
+        if ok then
+            passed = passed + 1
+        else
+            failed = failed + 1
+            print("FAIL  " .. name .. ": " .. tostring(err))
+        end
+    end
+end
+print(string.format("%d passed, %d failed", passed, failed))
+assert(failed == 0, failed .. " test file(s) failed")
+"#;
+
+const TEST_APP: &str = r#"local app = require("src.app")
+
+assert(app.welcome("rua") == "hello from rua", "welcome")
+print("ok  test_app")
+"#;
+
+const SCRIPT: &str = r#"-- 一次性脚本: rua lua scripts/hello.lua (不走清单, 内置模块全量可用)
+local log = require("log")
+
+log.info("hello from scripts")
+"#;
+
+const README: &str = r#"# <name>
+
+rua 项目（完整目录）。
+
+## 目录
+
+- `rua.lua` 项目清单：`project.dep` 声明依赖，`project.task` 定义任务
+- `main.lua` `default` 任务入口
+- `etc/config.toml` 配置：`config.load("etc/config.toml")` 加载（`.toml` / `.yaml` / `.ini` / `.json` 按扩展名识别），`config.get("a.b")` 取值
+- `src/` 业务模块，`require("src.<模块名>")`
+- `ext/` 扩展模块（文件 return table）：声明 `ext` 后 `require("<name>")` 自动加载 `ext/<name>.lua`，`ext.reload("<name>")` 热重载
+- `tests/` 测试，`rua run test` 执行全部 `test_*.lua`
+- `scripts/` 一次性脚本，`rua lua scripts/<脚本>.lua`
+
+## 常用命令
+
+```bash
+rua run            # default 任务；rua run <task> 指定任务
+rua run test       # 运行测试
+rua ls             # 列出任务
+rua add <module>   # 追加内置模块依赖
+```
+"#;
+
+const GITIGNORE: &str = r#"logs/
 "#;
 
 #[cfg(test)]
@@ -328,5 +529,74 @@ mod test {
             .unwrap_err()
             .to_string();
         assert_eq!(err, "no task `default`; available: echo");
+    }
+
+    #[test]
+    fn scaffold_simple_and_full_layouts() {
+        let base = std::env::temp_dir().join(format!("rua-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&base).unwrap();
+        let simple = base.join("simple");
+        let full = base.join("full");
+        ProjectModule::scaffold(simple.to_str().unwrap(), false).unwrap();
+        ProjectModule::scaffold(full.to_str().unwrap(), true).unwrap();
+        for rel in ["rua.lua", "main.lua", "src/app.lua"] {
+            assert!(simple.join(rel).is_file(), "{rel}");
+            assert!(full.join(rel).is_file(), "{rel}");
+        }
+        for rel in [
+            "etc/config.toml",
+            "ext/hello.lua",
+            "tests/run.lua",
+            "tests/test_app.lua",
+            "scripts/hello.lua",
+            "README.md",
+            ".gitignore",
+        ] {
+            assert!(full.join(rel).is_file(), "{rel}");
+        }
+        assert!(
+            std::fs::read_to_string(full.join("etc/config.toml"))
+                .unwrap()
+                .contains("name = \"full\"")
+        );
+        assert!(ProjectModule::scaffold(simple.to_str().unwrap(), false).is_err());
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn init_requires_empty_dir_and_scaffolds() {
+        let base = std::env::temp_dir().join(format!("rua-{}", uuid::Uuid::new_v4()));
+        let occupied = base.join("occupied");
+        let empty = base.join("empty");
+        std::fs::create_dir_all(occupied.join("sub")).unwrap();
+        std::fs::write(occupied.join("note.txt"), "x").unwrap();
+        std::fs::create_dir_all(&empty).unwrap();
+        // 非空 (含子目录) 拒绝, 错误列出条目, 且不写任何文件
+        let err = ProjectModule::init(&occupied, false)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("is not empty (2 entries:")
+                && err.contains("sub")
+                && err.contains("note.txt"),
+            "{err}"
+        );
+        assert!(!occupied.join("rua.lua").exists());
+        ProjectModule::init(&empty, true).unwrap();
+        for rel in [
+            "rua.lua",
+            "main.lua",
+            "src/app.lua",
+            "etc/config.toml",
+            ".gitignore",
+        ] {
+            assert!(empty.join(rel).is_file(), "{rel}");
+        }
+        assert!(
+            std::fs::read_to_string(empty.join("README.md"))
+                .unwrap()
+                .contains("# empty")
+        );
+        std::fs::remove_dir_all(&base).unwrap();
     }
 }

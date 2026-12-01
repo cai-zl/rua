@@ -1,3 +1,4 @@
+use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use mlua::prelude::*;
@@ -59,6 +60,19 @@ impl ExtModule {
         Ok(())
     }
 
+    /// 校验名字后执行并登记 (ext.load 与 ext/ 自动加载共用)
+    fn load_file(lua: &Lua, reg: &Registry, name: &str, path: &str) -> LuaResult<LuaTable> {
+        Self::check_new(reg, name)?;
+        let table = Self::eval_file(lua, path)?;
+        Self::install(lua, reg, name, Some(path.to_string()), table.clone())?;
+        Ok(table)
+    }
+
+    /// ext/<name>.lua; 名字里的 `.` 视作目录分隔 (同 package.path)
+    fn ext_path(name: &str) -> String {
+        format!("ext/{}.lua", name.replace('.', "/"))
+    }
+
     fn not_registered(name: &str) -> LuaError {
         LuaError::RuntimeError(format!("module `{name}` is not registered"))
     }
@@ -82,9 +96,7 @@ impl LuaModule for ExtModule {
         module.set(
             "load",
             lua.create_function(move |lua, (name, path): (String, String)| {
-                Self::check_new(&r, &name)?;
-                let table = Self::eval_file(lua, &path)?;
-                Self::install(lua, &r, &name, Some(path), table)
+                Self::load_file(lua, &r, &name, &path).map(|_| ())
             })?,
         )?;
         let r = reg.clone();
@@ -130,6 +142,29 @@ impl LuaModule for ExtModule {
                     .iter()
                     .map(|(n, _)| n.clone())
                     .collect::<Vec<_>>())
+            })?,
+        )?;
+        // ext/<name>.lua 自动加载: 追加到 package.searchers 末尾。searcher 须返回 loader 函数
+        // (require 调用之并以返回值作为模块; 非 string/函数结果会被 require 忽略),
+        // 文件不存在返回字符串说明, 由 require 汇总 not found
+        let package: LuaTable = lua.globals().get("package")?;
+        let searchers: LuaTable = package.get("searchers")?;
+        let r = reg.clone();
+        searchers.raw_set(
+            searchers.raw_len() + 1,
+            lua.create_function(move |lua, name: String| {
+                let path = Self::ext_path(&name);
+                if !Path::new(&path).is_file() {
+                    return Ok(LuaValue::String(
+                        lua.create_string(format!("\n\tno file './{path}'"))?,
+                    ));
+                }
+                let r = r.clone();
+                Ok(LuaValue::Function(lua.create_function(
+                    move |lua, _: String| {
+                        Self::load_file(lua, &r, &name, &path).map(LuaValue::Table)
+                    },
+                )?))
             })?,
         )?;
         lua.register_module(Self::NAME, module)?;
@@ -200,5 +235,19 @@ mod ext_test {
         .exec()
         .unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn ext_dir_searcher_appended_and_lazy() {
+        let lua = testing::lua_with::<ExtModule>();
+        // 未命中返回说明字符串, require 汇总 not found
+        let err = lua
+            .load("require('nope_zzz')")
+            .exec()
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("module 'nope_zzz' not found"), "{err}");
+        assert_eq!(ExtModule::ext_path("hello"), "ext/hello.lua");
+        assert_eq!(ExtModule::ext_path("util.text"), "ext/util/text.lua");
     }
 }

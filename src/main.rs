@@ -28,8 +28,19 @@ enum Commands {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
-    /// Create <name>/ with rua.lua and src/main.lua
-    New { name: String },
+    /// Create <name>/ with rua.lua, main.lua and src/app.lua
+    New {
+        name: String,
+        /// Add etc/config.toml, ext/, tests/ (task `test`), scripts/, README.md and .gitignore
+        #[arg(long)]
+        full: bool,
+    },
+    /// Scaffold rua.lua, main.lua and src/app.lua in the current directory (must be empty)
+    Init {
+        /// Add etc/config.toml, ext/, tests/ (task `test`), scripts/, README.md and .gitignore
+        #[arg(long)]
+        full: bool,
+    },
     /// Add project.dep(<module>) to rua.lua; no name: list modules
     Add { name: Option<String> },
     /// Run a task defined in rua.lua (no name: task `default`)
@@ -50,7 +61,11 @@ async fn main() -> anyhow::Result<()> {
         Some(Commands::Lua { script, args }) => {
             Context::new().run_script(&script, &args).await?;
         }
-        Some(Commands::New { name }) => ProjectModule::scaffold(&name)?,
+        Some(Commands::New { name, full }) => ProjectModule::scaffold(&name, full)?,
+        Some(Commands::Init { full }) => {
+            let dir = std::env::current_dir()?;
+            ProjectModule::init(&dir, full)?;
+        }
         Some(Commands::Add { name }) => match name {
             None => println!("{}", ProjectModule::dependables()),
             Some(name) => ProjectModule::add_dep(&name)?,
