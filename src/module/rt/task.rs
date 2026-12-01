@@ -353,12 +353,12 @@ mod task_test {
     use mlua::AnyUserData;
     use mlua::prelude::*;
 
-    use crate::module::rt::task::TaskModule;
-    use crate::module::testing;
     #[cfg(feature = "std")]
     use crate::module::LuaModule;
+    use crate::module::rt::task::TaskModule;
     #[cfg(feature = "std")]
     use crate::module::std::util::UtilModule;
+    use crate::module::testing;
 
     async fn global_count(lua: &Lua) -> i64 {
         lua.globals().get("count").unwrap()

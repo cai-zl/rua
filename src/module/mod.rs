@@ -14,7 +14,6 @@ pub trait LuaModule {
     fn registry(lua: &'static Lua) -> anyhow::Result<()>;
 }
 
-pub(crate) mod project;
 #[cfg(feature = "archive")]
 pub(crate) mod archive;
 #[cfg(feature = "cache")]
@@ -25,12 +24,12 @@ pub(crate) mod db;
 pub(crate) mod mq;
 #[cfg(feature = "net")]
 pub(crate) mod net;
+pub(crate) mod project;
 #[cfg(feature = "rt")]
 pub(crate) mod rt;
 #[cfg(feature = "std")]
 pub(crate) mod std;
 
-use self::project::ProjectModule;
 #[cfg(feature = "archive")]
 use self::archive::archive::ArchiveModule;
 #[cfg(feature = "cache")]
@@ -47,6 +46,7 @@ use self::db::sqlite::SqliteModule;
 use self::mq::mqtt::MqttModule;
 #[cfg(feature = "net")]
 use self::net::http::HttpModule;
+use self::project::ProjectModule;
 #[cfg(feature = "rt")]
 use self::rt::{ext::ExtModule, rt::RtModule, task::TaskModule};
 #[cfg(feature = "std")]

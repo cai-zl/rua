@@ -425,9 +425,9 @@ mod test {
 
     use std::time::Duration;
 
-    use crate::module::mq::mqtt::MqttModule;
     #[cfg(feature = "rt")]
     use crate::module::LuaModule;
+    use crate::module::mq::mqtt::MqttModule;
     #[cfg(feature = "rt")]
     use crate::module::rt::rt::RtModule;
     use crate::module::testing;

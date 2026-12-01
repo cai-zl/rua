@@ -152,8 +152,8 @@ const DEFAULT_FMT: &str = "%Y-%m-%d %H:%M:%S";
 #[cfg(test)]
 mod test {
 
-    use crate::module::testing;
     use crate::module::std::util::UtilModule;
+    use crate::module::testing;
 
     #[test]
     fn test() {

@@ -9,13 +9,13 @@ use std::sync::Arc;
 
 use anyhow::Context;
 use mlua::prelude::*;
-use sqlx::{Database, Pool, Transaction};
 #[cfg(feature = "mysql")]
 use sqlx::MySql;
 #[cfg(feature = "pgsql")]
 use sqlx::Postgres;
 #[cfg(feature = "sqlite")]
 use sqlx::Sqlite;
+use sqlx::{Database, Pool, Transaction};
 use tokio::sync::RwLock;
 
 use crate::core::state::RuntimeState;
@@ -433,36 +433,26 @@ pub(crate) fn backend_from_module(lua: &Lua, module: &LuaTable) -> LuaResult<Bac
     // 未编译的驱动不在候选里
     let candidates: &[(&str, fn(&Lua) -> Option<Backend>)] = &[
         #[cfg(feature = "mysql")]
-        (
-            <MySql as Driver>::NAME,
-            |lua| {
-                lua.app_data_ref::<DbState<MySql>>()
-                    .map(|s| Backend::MySql(s.clone()))
-            },
-        ),
+        (<MySql as Driver>::NAME, |lua| {
+            lua.app_data_ref::<DbState<MySql>>()
+                .map(|s| Backend::MySql(s.clone()))
+        }),
         #[cfg(feature = "sqlite")]
-        (
-            <Sqlite as Driver>::NAME,
-            |lua| {
-                lua.app_data_ref::<DbState<Sqlite>>()
-                    .map(|s| Backend::Sqlite(s.clone()))
-            },
-        ),
+        (<Sqlite as Driver>::NAME, |lua| {
+            lua.app_data_ref::<DbState<Sqlite>>()
+                .map(|s| Backend::Sqlite(s.clone()))
+        }),
         #[cfg(feature = "pgsql")]
-        (
-            <Postgres as Driver>::NAME,
-            |lua| {
-                lua.app_data_ref::<DbState<Postgres>>()
-                    .map(|s| Backend::Pg(s.clone()))
-            },
-        ),
+        (<Postgres as Driver>::NAME, |lua| {
+            lua.app_data_ref::<DbState<Postgres>>()
+                .map(|s| Backend::Pg(s.clone()))
+        }),
     ];
     for (name, state) in candidates {
         if let Ok(t) = loaded.get::<LuaTable>(*name) {
             if t.to_pointer() == module.to_pointer() {
-                return state(lua).ok_or_else(|| {
-                    LuaError::RuntimeError(format!("{name} module not loaded"))
-                });
+                return state(lua)
+                    .ok_or_else(|| LuaError::RuntimeError(format!("{name} module not loaded")));
             }
         }
     }
@@ -618,7 +608,8 @@ mod test {
                 q = crate::module::db::mysql::bind_one(q, p).unwrap();
             }
             assert!(
-                crate::module::db::mysql::bind_one(sqlx::query::<MySql>("select 1"), bad()).is_err()
+                crate::module::db::mysql::bind_one(sqlx::query::<MySql>("select 1"), bad())
+                    .is_err()
             );
         }
         #[cfg(feature = "sqlite")]

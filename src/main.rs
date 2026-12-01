@@ -23,7 +23,11 @@ async fn main() -> anyhow::Result<()> {
     match names.as_slice() {
         [] | ["-h" | "--help" | "help"] => println!("{}", USAGE),
         ["-V" | "--version"] => println!("rua {}", env!("CARGO_PKG_VERSION")),
-        ["lua", script, ..] => Context::new().run_script(Path::new(script), &args[2..]).await?,
+        ["lua", script, ..] => {
+            Context::new()
+                .run_script(Path::new(script), &args[2..])
+                .await?
+        }
         ["lua", ..] => anyhow::bail!("usage: rua lua <script> [args...]"),
         ["new", name] => ProjectModule::scaffold(name)?,
         ["new", ..] => anyhow::bail!("usage: rua new <name>"),
