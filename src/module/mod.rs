@@ -43,7 +43,7 @@ use self::db::pgsql::PgSqlModule;
 #[cfg(feature = "sqlite")]
 use self::db::sqlite::SqliteModule;
 #[cfg(feature = "mq")]
-use self::mq::mqtt::MqttModule;
+use self::mq::{mq::MqModule, mqtt::MqttModule};
 #[cfg(feature = "net")]
 use self::net::http::HttpModule;
 use self::project::ProjectModule;
@@ -58,8 +58,8 @@ use self::std::{
 /// 全部内置模块名 (与 feature 无关, 字母序); contract test 据此区分"未编译进本次构建"与"不存在"
 #[cfg(test)]
 pub(crate) const ALL: &[&str] = &[
-    "archive", "cache", "chan", "cmd", "db", "ext", "file", "geo", "http", "list", "log", "mqtt",
-    "mysql", "pgsql", "project", "redis", "rt", "serde", "sqlite", "str", "task", "util",
+    "archive", "cache", "chan", "cmd", "db", "ext", "file", "geo", "http", "list", "log", "mq",
+    "mqtt", "mysql", "pgsql", "project", "redis", "rt", "serde", "sqlite", "str", "task", "util",
 ];
 
 /// 内置模块表 (唯一来源): rua lua 按此全量注册, 项目模式按 project.dep 声明按名注册; 未启用的 feature 不在表里
@@ -68,6 +68,8 @@ pub(crate) const BUILTIN: &[(&str, fn(&'static Lua) -> anyhow::Result<()>)] = &[
     (CacheModule::NAME, CacheModule::registry),
     #[cfg(feature = "mq")]
     (MqttModule::NAME, MqttModule::registry),
+    #[cfg(feature = "mq")]
+    (MqModule::NAME, MqModule::registry),
     #[cfg(feature = "mysql")]
     (MySqlModule::NAME, MySqlModule::registry),
     #[cfg(any(feature = "mysql", feature = "pgsql", feature = "sqlite"))]

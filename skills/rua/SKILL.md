@@ -2,8 +2,8 @@
 name: rua
 description: >
   Building and running scripted projects with the `rua` runtime — a single
-  self-contained Lua 5.4 binary with 22 built-in modules (file/archive, http,
-  mysql/db/sqlite/pgsql, redis, mqtt, task scheduling incl. cron, json/xml/toml/yaml, channels, an
+  self-contained Lua 5.4 binary with 23 built-in modules (file/archive, http,
+  mysql/db/sqlite/pgsql, redis, mqtt + mq facade, task scheduling incl. cron, json/xml/toml/yaml, channels, an
   embedded http server, ...) plus cargo-style project
   tasks (`rua new/run/add/ls`, manifest `rua.lua`). Nothing else to install:
   write .lua files and run them with the binary. Use when developing an
@@ -14,8 +14,8 @@ argument-hint: "[lua <script.lua> [args...] | run <task> [args...]] "
 
 # Building projects with rua
 
-`rua` is one self-contained binary: Lua 5.4 plus 22 built-in modules
-(filesystem, archive, HTTP client + server, MySQL, MQTT, task scheduling
+`rua` is one self-contained binary: Lua 5.4 plus 23 built-in modules
+(filesystem, archive, HTTP client + server, MySQL, MQTT (+ mq facade), task scheduling
 incl. cron, JSON/XML/TOML/YAML, channels, geo, logging) compiled in. Assume `rua` is already installed and on `PATH`
 (otherwise substitute the full path to the binary in the commands below).
 
@@ -204,6 +204,12 @@ mqtt.subscribe({ topics }, qos?) mqtt.unsubscribe({ topics })  -- while connecte
 mqtt.publish(topic, payload, { qos = 1, retain = true }?)      -- opts optional (defaults: init qos, retain=false)
 mqtt.close()                   -- publish buffers while reconnecting; raises after close()
 
+local mq = require("mq")                 -- broker-agnostic entry over mqtt (same shape as db / cache.use)
+mq.use(require("mqtt"))                  -- bind a connected backend module; init/connect/close stay in mqtt;
+                                         -- never falls back — after mqtt.close(), mq.* raises "mqtt not connected"
+mq.publish(topic, payload, { qos = 1, retain = true }?)   -- same signatures as the bound backend
+mq.subscribe({ topics }, qos?) mq.unsubscribe({ topics })
+
 local mysql = require("mysql")
 mysql.connect(url)                       -- mysql://user:pass@host:3306/db
 mysql.query(sql, ...params)              -- -> { {col=val,...}, ... } or nil
@@ -303,6 +309,9 @@ ext.list() ext.has(name) ext.unregister(name)   -- built-in names and duplicates
   (connect topics + `mqtt.subscribe` - `mqtt.unsubscribe`) is
   re-subscribed automatically. `mqtt.close()` is the manual way out —
   after `close`, `publish` raises "mqtt not connected".
+  `mq.use(mqtt)` binds that same live connection; after `mqtt.close()`
+  every `mq.*` raises — rebind is unnecessary, just `mqtt.connect` again
+  (mq holds the shared state, it never falls back).
 - **mysql**: DECIMAL columns return **strings** (exact precision); NULL
   timestamp/date/time columns omit the key; parameters bind only
   nil/bool/integer/number/string.

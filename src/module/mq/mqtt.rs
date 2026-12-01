@@ -12,14 +12,39 @@ use crate::module::LuaModule;
 /// 断线/连接失败后到下一次重连尝试的等待 (broker 拒绝连接时 rumqttc 的 poll 立即返回 Err, 避免空转刷屏)
 const RECONNECT_DELAY: Duration = Duration::from_secs(2);
 
+/// mqtt 模块的状态; 同时放进 Lua app_data, mq.use(mqtt) 绑定的就是这一份 (同 redis 的 RedisState)
+pub(crate) type MqttState = Arc<RwLock<Mqtt>>;
+
+/// mq.use 的入参校验: 必须是 require("mqtt") 返回的那个模块 table (package.loaded.mqtt)
+pub(crate) fn expect_module(lua: &Lua, module: &LuaTable) -> LuaResult<()> {
+    let loaded = lua
+        .globals()
+        .get::<LuaTable>("package")?
+        .get::<LuaTable>("loaded")?
+        .get::<LuaTable>("mqtt");
+    match loaded {
+        Ok(t) if t.to_pointer() == module.to_pointer() => Ok(()),
+        _ => Err(LuaError::RuntimeError(
+            "mq.use expects the mqtt module: require('mqtt')".to_string(),
+        )),
+    }
+}
+
+/// mqtt 模块的共享状态; 模块未注册 (项目模式未声明 dep) 时报错
+pub(crate) fn state(lua: &Lua) -> LuaResult<MqttState> {
+    lua.app_data_ref::<MqttState>()
+        .map(|s| s.clone())
+        .ok_or_else(|| LuaError::RuntimeError("mqtt module not loaded".to_string()))
+}
+
 pub struct MqttModule {
-    mqtt: Arc<RwLock<Mqtt>>,
+    inner: MqttState,
 }
 
 impl MqttModule {
     pub fn new() -> Self {
         Self {
-            mqtt: Arc::new(RwLock::new(Mqtt::new())),
+            inner: Arc::new(RwLock::new(Mqtt::new())),
         }
     }
 
@@ -47,7 +72,7 @@ impl MqttModule {
         tls: Option<bool>,
     ) -> LuaResult<()> {
         let qos = Self::parse_qos(qos)?;
-        let mut mqtt = self.mqtt.write().await;
+        let mut mqtt = self.inner.write().await;
         mqtt.id = Some(id);
         mqtt.host = Some(host);
         mqtt.port = Some(port);
@@ -65,7 +90,7 @@ impl MqttModule {
         callback: LuaFunction,
     ) -> LuaResult<()> {
         let (id, host, port, username, password, qos) = {
-            let mqtt = self.mqtt.read().await;
+            let mqtt = self.inner.read().await;
             match (&mqtt.id, &mqtt.host, mqtt.port) {
                 (Some(id), Some(host), Some(port)) => (
                     id.clone(),
@@ -83,7 +108,7 @@ impl MqttModule {
             }
         };
         // 检查与写入同一把写锁, 避免并发 connect 各自通过检查产生双连接
-        let mut mqtt = self.mqtt.write().await;
+        let mut mqtt = self.inner.write().await;
         if mqtt.client.is_some() {
             return Err(LuaError::RuntimeError("mqtt already connected".to_string()));
         }
@@ -116,7 +141,7 @@ impl MqttModule {
 
         // broker 事件循环 -> channel; 连接错误后继续 poll 即由 rumqttc 自动重连, 重连成功 (Err 之后的 ConnAck)
         // 时重新订阅 (clean_session 下 broker 已清掉订阅); 仅 close()/shutdown 的主动断开或 receiver 被丢弃时退出
-        let mqtt_state = self.mqtt.clone();
+        let mqtt_state = self.inner.clone();
         let loop_state = state.clone();
         // client 本体移入事件循环; 此克隆供下方状态登记与关闭钩子使用
         let shutdown_client = client.clone();
@@ -197,78 +222,10 @@ impl MqttModule {
         Ok(())
     }
 
-    pub async fn publish(
-        &self,
-        topic: String,
-        payload: String,
-        opts: Option<LuaTable>,
-    ) -> anyhow::Result<()> {
-        let (client, qos) = {
-            let mqtt = self.mqtt.read().await;
-            (mqtt.client.clone(), mqtt.qos)
-        };
-        let client = client.ok_or_else(|| anyhow::anyhow!("mqtt not connected"))?;
-        let qos = match &opts {
-            Some(opts) => Self::parse_qos(opts.get("qos")?)?,
-            None => qos,
-        };
-        let retain: bool = match &opts {
-            Some(opts) => opts.get("retain")?,
-            None => false,
-        };
-        client
-            .publish(&topic, qos, retain, payload)
-            .await
-            .context("mqtt publish failed")?;
-        Ok(())
-    }
-
-    /// 运行中新增订阅; 重连后按当前订阅集合重新订阅
-    pub async fn subscribe(&self, topics: Vec<String>, qos: Option<u8>) -> LuaResult<()> {
-        let qos = Self::parse_qos(qos)?;
-        let (client, subs) = Self::connected_parts(self).await?;
-        let mut filters = subs.write().await;
-        for t in &topics {
-            filters.retain(|f| f.path != *t);
-            filters.push(SubscribeFilter::new(t.clone(), qos));
-        }
-        client
-            .subscribe_many(filters.clone())
-            .await
-            .map_err(|e| LuaError::RuntimeError(e.to_string()))
-    }
-
-    /// 运行中移除订阅; 未在订阅列表中的 topic 静默跳过
-    pub async fn unsubscribe(&self, topics: Vec<String>) -> LuaResult<()> {
-        let (client, subs) = Self::connected_parts(self).await?;
-        let mut filters = subs.write().await;
-        for t in &topics {
-            if let Some(pos) = filters.iter().position(|f| f.path == *t) {
-                filters.remove(pos);
-                client
-                    .unsubscribe(t)
-                    .await
-                    .map_err(|e| LuaError::RuntimeError(e.to_string()))?;
-            }
-        }
-        Ok(())
-    }
-
-    /// 已连接时的 (client, 订阅集); 未连接报错
-    async fn connected_parts(
-        m: &MqttModule,
-    ) -> LuaResult<(AsyncClient, Arc<RwLock<Vec<SubscribeFilter>>>)> {
-        let mqtt = m.mqtt.read().await;
-        match (&mqtt.client, &mqtt.subscriptions) {
-            (Some(c), Some(s)) => Ok((c.clone(), s.clone())),
-            _ => Err(LuaError::RuntimeError("mqtt not connected".to_string())),
-        }
-    }
-
     /// Disconnects from the broker and stops the message callback task.
     pub async fn close(&self) -> anyhow::Result<()> {
         let (client, receiver) = {
-            let mut mqtt = self.mqtt.write().await;
+            let mut mqtt = self.inner.write().await;
             // 作废本代连接: 正在重连的旧事件循环看到代数变化即退出
             mqtt.generation += 1;
             (mqtt.client.take(), mqtt.receiver.take())
@@ -326,7 +283,7 @@ impl MqttModule {
             "subscribe",
             lua.create_async_function(move |_lua, (topics, qos): (Vec<String>, Option<u8>)| {
                 let m = m.clone();
-                async move { m.subscribe(topics, qos).await }
+                async move { op_subscribe(&m.inner, topics, qos).await }
             })?,
         )?;
         let m = self.clone();
@@ -334,7 +291,7 @@ impl MqttModule {
             "unsubscribe",
             lua.create_async_function(move |_lua, topics: Vec<String>| {
                 let m = m.clone();
-                async move { m.unsubscribe(topics).await }
+                async move { op_unsubscribe(&m.inner, topics).await }
             })?,
         )?;
         let m = self.clone();
@@ -344,7 +301,7 @@ impl MqttModule {
                 move |_lua, (topic, payload, opts): (String, String, Option<LuaTable>)| {
                     let m = m.clone();
                     async move {
-                        m.publish(topic, payload, opts).await?;
+                        op_publish(&m.inner, topic, payload, opts).await?;
                         Ok(())
                     }
                 },
@@ -366,11 +323,87 @@ impl MqttModule {
     }
 }
 
+/// 发布消息; 未连接报 "mqtt not connected" (mqtt 模块与 mq 门面共用)
+pub(crate) async fn op_publish(
+    state: &MqttState,
+    topic: String,
+    payload: String,
+    opts: Option<LuaTable>,
+) -> anyhow::Result<()> {
+    let (client, qos) = {
+        let mqtt = state.read().await;
+        (mqtt.client.clone(), mqtt.qos)
+    };
+    let client = client.ok_or_else(|| anyhow::anyhow!("mqtt not connected"))?;
+    let qos = match &opts {
+        Some(opts) => MqttModule::parse_qos(opts.get("qos")?)?,
+        None => qos,
+    };
+    let retain: bool = match &opts {
+        Some(opts) => opts.get("retain")?,
+        None => false,
+    };
+    client
+        .publish(&topic, qos, retain, payload)
+        .await
+        .context("mqtt publish failed")?;
+    Ok(())
+}
+
+/// 运行中新增订阅; 重连后按当前订阅集合重新订阅
+pub(crate) async fn op_subscribe(
+    state: &MqttState,
+    topics: Vec<String>,
+    qos: Option<u8>,
+) -> LuaResult<()> {
+    let qos = MqttModule::parse_qos(qos)?;
+    let (client, subs) = connected_parts(state).await?;
+    let mut filters = subs.write().await;
+    for t in &topics {
+        filters.retain(|f| f.path != *t);
+        filters.push(SubscribeFilter::new(t.clone(), qos));
+    }
+    client
+        .subscribe_many(filters.clone())
+        .await
+        .map_err(|e| LuaError::RuntimeError(e.to_string()))
+}
+
+/// 运行中移除订阅; 未在订阅列表中的 topic 静默跳过
+pub(crate) async fn op_unsubscribe(state: &MqttState, topics: Vec<String>) -> LuaResult<()> {
+    let (client, subs) = connected_parts(state).await?;
+    let mut filters = subs.write().await;
+    for t in &topics {
+        if let Some(pos) = filters.iter().position(|f| f.path == *t) {
+            filters.remove(pos);
+            client
+                .unsubscribe(t)
+                .await
+                .map_err(|e| LuaError::RuntimeError(e.to_string()))?;
+        }
+    }
+    Ok(())
+}
+
+/// 已连接时的 (client, 订阅集); 未连接报错
+async fn connected_parts(
+    state: &MqttState,
+) -> LuaResult<(AsyncClient, Arc<RwLock<Vec<SubscribeFilter>>>)> {
+    let mqtt = state.read().await;
+    match (&mqtt.client, &mqtt.subscriptions) {
+        (Some(c), Some(s)) => Ok((c.clone(), s.clone())),
+        _ => Err(LuaError::RuntimeError("mqtt not connected".to_string())),
+    }
+}
+
 impl LuaModule for MqttModule {
     const NAME: &'static str = "mqtt";
 
     fn registry(lua: &'static Lua) -> anyhow::Result<()> {
-        Arc::new(MqttModule::new()).register(lua)
+        let module = Arc::new(MqttModule::new());
+        // 状态放进 app_data: mq.use(mqtt) 拿到同一份, mqtt.connect/close 对 mq 立即生效
+        lua.set_app_data(module.inner.clone());
+        module.register(lua)
     }
 }
 
@@ -423,6 +456,7 @@ impl Mqtt {
 #[cfg(test)]
 mod test {
 
+    #[cfg(feature = "rt")]
     use std::time::Duration;
 
     #[cfg(feature = "rt")]

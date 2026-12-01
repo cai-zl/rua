@@ -38,6 +38,7 @@ rua run             # 执行任务（无任务名执行 default）；rua ls 列�
 | `archive` | `archive` | tar.gz / zip 读取解包：`read_tar_gz` / `read_zip`，单文件提取与整体解压 |
 | `http` | `net` | GET（query 参数）/ POST(json/form) / multipart 表单 / 通用 request（自定义 method、query、headers、body）/ 流式下载；响应 `text`（UTF-8）与 `bytes`（二进制安全）；`serve` 内嵌 HTTP 服务器（接收 webhook） |
 | `mqtt` | `mq` | rumqttc 客户端：init（可选 QoS / TLS）/ connect / publish（qos / retain 选项）/ subscribe / unsubscribe / close，消息回调分发，断线自动重连（重连后按当前订阅集重新订阅） |
+| `mq` | `mq` | 与具体消息中间件无关的入口：`mq.use(require("mqtt"))` 绑定一个已连接的后端，之后 mq.publish / subscribe / unsubscribe 与后端同名同参（绑定后永不回退，后端 close 后 mq.* 直接报错）；init / connect / close 仍在 mqtt |
 | `mysql` | `db` | sqlx 连接池：query / execute / insert（返回 last_insert_id）/ transaction，支持 `?` 参数绑定，防 SQL 注入 |
 | `db` | `db` | 与具体数据库无关的入口：`db.use(require("mysql" / "sqlite" / "pgsql"))` 绑定一个已连接的后端，之后 db.query / execute / insert / transaction 与后端同名同参（绑定后永不回退，后端 close 后 db.* 直接报错） |
 | `sqlite` | `db` | sqlx 连接池：与 mysql 同名同参（insert 返回 last_insert_rowid），URL 形如 `sqlite://路径`（`?mode=rwc` 创建）或 `sqlite::memory:`，无需服务 |
