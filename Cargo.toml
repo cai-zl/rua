@@ -10,6 +10,7 @@ std = ["dep:base64", "dep:config", "dep:colored", "dep:geo", "dep:hmac", "dep:md
 rt = ["dep:cron"]
 archive = ["dep:flate2", "dep:tar", "dep:zip"]
 net = ["dep:http-body-util", "dep:hyper", "dep:hyper-util", "dep:reqwest"]
+socket = []
 mq = ["dep:rumqttc"]
 cache = ["dep:redis"]
 db = ["mysql", "pgsql", "sqlite"]

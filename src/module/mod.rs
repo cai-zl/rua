@@ -27,6 +27,8 @@ pub(crate) mod net;
 pub(crate) mod project;
 #[cfg(feature = "rt")]
 pub(crate) mod rt;
+#[cfg(feature = "socket")]
+pub(crate) mod socket;
 #[cfg(feature = "std")]
 pub(crate) mod std;
 
@@ -49,6 +51,8 @@ use self::net::http::HttpModule;
 use self::project::ProjectModule;
 #[cfg(feature = "rt")]
 use self::rt::{ext::ExtModule, rt::RtModule, task::TaskModule};
+#[cfg(feature = "socket")]
+use self::socket::{tcp::TcpModule, udp::UdpModule};
 #[cfg(feature = "std")]
 use self::std::{
     chan::ChanModule, cmd::CmdModule, config::ConfigModule, file::FileModule, geo::GeoModule,
@@ -60,7 +64,7 @@ use self::std::{
 pub(crate) const ALL: &[&str] = &[
     "archive", "cache", "chan", "cmd", "config", "db", "ext", "file", "geo", "http", "list", "log",
     "mq", "mqtt", "mysql", "pgsql", "project", "redis", "rt", "serde", "sqlite", "str", "task",
-    "util",
+    "tcp", "udp", "util",
 ];
 
 /// 内置模块表 (唯一来源): rua lua 按此全量注册, 项目模式按 project.dep 声明按名注册; 未启用的 feature 不在表里
@@ -109,6 +113,10 @@ pub(crate) const BUILTIN: &[(&str, fn(&'static Lua) -> anyhow::Result<()>)] = &[
     (ArchiveModule::NAME, ArchiveModule::registry),
     #[cfg(feature = "net")]
     (HttpModule::NAME, HttpModule::registry),
+    #[cfg(feature = "socket")]
+    (TcpModule::NAME, TcpModule::registry),
+    #[cfg(feature = "socket")]
+    (UdpModule::NAME, UdpModule::registry),
     (ProjectModule::NAME, ProjectModule::registry),
     #[cfg(feature = "std")]
     (ChanModule::NAME, ChanModule::registry),
@@ -155,6 +163,7 @@ mod test {
             feature = "cache",
             feature = "mq",
             feature = "net",
+            feature = "socket",
             feature = "rt",
             feature = "std",
             feature = "mysql",

@@ -229,6 +229,23 @@ local addr = http.serve("127.0.0.1:8080", function(req)  -- req = { method, path
     -- or { status = 201, headers = { ["content-type"] = "application/json" }, body = "..." }
 end)                                         -- -> bound address; handler error -> 500; stops when the script ends
 
+local tcp = require("tcp")
+tcp.connect(addr, timeout_ms?)         -- -> conn; connect timeout raises on expiry
+conn:read(n, timeout_ms?)              -- up to n bytes (short read OK); nil = peer closed; raises on timeout
+conn:read_line(timeout_ms?)            -- one line, trailing \n / \r stripped; nil = peer closed
+conn:read_exact(n, timeout_ms?)        -- exactly n bytes; raises if the peer closes early (16 MB cap)
+conn:write(data) conn:close() conn:peer_addr()
+local srv = tcp.listen(addr, handler)  -- background accept; handler(conn) runs per connection in a
+                                       -- coroutine, its return closes the conn; errors via rt.on_error
+srv:addr() srv:close()                 -- server (and all conns) close when the script ends
+
+local udp = require("udp")
+udp.bind(addr?)                        -- -> socket; default "0.0.0.0:0" (ephemeral port)
+s:send_to(data, addr)                  -- -> bytes sent
+s:recvfrom(size?, timeout_ms?)         -- -> data, peer addr; size default 65535 (smaller truncates);
+                                       -- raises on timeout
+s:close() s:local_addr()
+
 local mqtt = require("mqtt")
 mqtt.init(id, host, port, username?, password?, qos?, tls?)  -- qos 0/1/2 default 0; tls=true connects over TLS
 mqtt.connect(topics, function(topic, payload) end)     -- payload is UTF-8 text
@@ -377,6 +394,13 @@ require("<name>")                        -- once `ext` is registered, auto-loads
 - **http.serve**: binds the address you pass — keep 127.0.0.1 unless it must
   be reachable; request bodies over 10 MB get 413; the server lives only as
   long as the script (`rt.wait_ctrl_c()`).
+- **tcp/udp**: `tcp.listen` / `udp.bind` bind the address you pass — keep
+  127.0.0.1 unless it must be reachable. Reads raise on `timeout_ms` (wrap in
+  `pcall`) and `conn:read_line` drops a partial line received before a
+  timeout; `conn:read` may return fewer than n bytes (use `read_exact` for
+  exactly n). `tcp.listen` handlers run in coroutines — a long synchronous
+  loop stalls the VM like any handler; the server lives only as long as the
+  script.
 - **cache TTL**: expiry is lazy — an expired entry disappears on the next
   get/has/keys/len.
 - **serde**: mixed tables (array + string keys) serialize as maps with the

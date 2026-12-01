@@ -11,7 +11,7 @@ cargo build
 # 运行脚本: rua lua, default feature (std + rt) 下的内置模块可用
 cargo run -- lua examples/cache.lua
 
-# 全量构建用 --all-features; 也可按目录裁剪: --features db,mq / archive / net / cache ...
+# 全量构建用 --all-features; 也可按目录裁剪: --features db,mq / archive / net / socket / cache ...
 cargo run --all-features -- lua examples/archive.lua
 ```
 
@@ -38,6 +38,8 @@ rua init [--full]   # 已自行建好目录并进入时: 在当前空目录生�
 | `file` | `std` | 文本与二进制读写（`read_bytes` / `write_bytes`）、元信息 `metadata`、读写删、目录操作 |
 | `archive` | `archive` | tar.gz / zip 读取解包：`read_tar_gz` / `read_zip`，单文件提取与整体解压 |
 | `http` | `net` | GET（query 参数）/ POST(json/form) / multipart 表单 / 通用 request（自定义 method、query、headers、body）/ 流式下载；响应 `text`（UTF-8）与 `bytes`（二进制安全）；`serve` 内嵌 HTTP 服务器（接收 webhook） |
+| `tcp` | `socket` | TCP 客户端/服务端：`connect(addr, timeout_ms?)` → 连接句柄 `conn:read(n, timeout_ms?)` / `read_line(timeout_ms?)` / `read_exact(n, timeout_ms?)`（超时均可选，超时报错，对端关闭返回 nil）/ `write(data)` / `close()` / `peer_addr()`；`listen(addr, handler)` 后台 accept，`handler(conn)` 每连接一个协程、返回即关闭，句柄 `srv:addr()` / `srv:close()`；handler 报错走 `rt.on_error`（source `tcp`），脚本结束服务随之关闭 |
+| `udp` | `socket` | UDP：`bind(addr?)` → `s:send_to(data, addr)` / `s:recvfrom(size?, timeout_ms?)`（返回 `data, 对端地址`，size 默认 65535、更小时截断，超时报错）/ `s:local_addr()` / `s:close()` |
 | `mqtt` | `mq` | rumqttc 客户端：init（可选 QoS / TLS）/ connect / publish（qos / retain 选项）/ subscribe / unsubscribe / close，消息回调分发，断线自动重连（重连后按当前订阅集重新订阅） |
 | `mq` | `mq` | 与具体消息中间件无关的入口：`mq.use(require("mqtt"))` 绑定一个已连接的后端，之后 mq.publish / subscribe / unsubscribe 与后端同名同参（绑定后永不回退，后端 close 后 mq.* 直接报错）；init / connect / close 仍在 mqtt |
 | `mysql` | `db` | sqlx 连接池：query / execute / insert（返回 last_insert_id）/ transaction，支持 `?` 参数绑定，防 SQL 注入 |
@@ -56,7 +58,7 @@ rua init [--full]   # 已自行建好目录并进入时: 在当前空目录生�
 | `project` | 始终 | 项目清单：`project.dep(name)` 声明依赖、`project.task(name, fn, desc?)` 声明任务（配合 `rua new / add / run / ls`） |
 | `chan` | `std` | 有界队列：`chan.new(capacity?)`，`:send` / `:recv` / `:close`（跨 handler 的生产者/消费者） |
 
-> feature 即 `src/module/` 下的目录：`std`（默认）、`rt`（默认）、`archive`、`net`、`mq`、`cache`；`db` 是 mysql + pgsql + sqlite 的 umbrella，三个驱动也可各自单独开（`--features sqlite`）。default = `std` + `rt`，全量用 `--all-features`。
+> feature 即 `src/module/` 下的目录：`std`（默认）、`rt`（默认）、`archive`、`net`、`socket`、`mq`、`cache`；`db` 是 mysql + pgsql + sqlite 的 umbrella，三个驱动也可各自单独开（`--features sqlite`）。default = `std` + `rt`，全量用 `--all-features`。
 
 各模块完整用法见 [`examples/`](examples/)，每个模块一个可执行示例：
 
@@ -118,7 +120,7 @@ Lua 代码沿用 Lua 通行风格，不另定规则：
 
 ## 新增模块
 
-1. 在 `src/module/<目录>/` 下新建文件，实现 `LuaModule` trait（目录 = 一个 Cargo feature：`std` / `rt` / `archive` / `net` / `mq` / `db` / `cache`）：
+1. 在 `src/module/<目录>/` 下新建文件，实现 `LuaModule` trait（目录 = 一个 Cargo feature：`std` / `rt` / `archive` / `net` / `socket` / `mq` / `db` / `cache`）：
 
 ```rust
 impl LuaModule for MyModule {
