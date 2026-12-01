@@ -15,6 +15,8 @@ for _, r in ipairs(db.query("select * from t order by id")) do
 end
 print(db.transaction(function(conn)
     conn:execute("update t set name = ? where id = ?", "cat", 2)
+    -- 事务内同样可用 conn:query / conn:insert (insert 返回 last-insert-id)
+    print(conn:query("select name from t where id = ?", 2)[1].name)  -- cat
     return true  -- 提交
 end))  -- true
 print(db.query("select name from t where id = ?", 2)[1].name)  -- cat

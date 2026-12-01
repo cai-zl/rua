@@ -17,9 +17,9 @@ local rows = mysql.query("select * from todo where id > ?", 1)
 
 -- 事务: 回调收到独占连接 conn, 返回 false 回滚, 其余提交; 回调报错自动回滚
 -- mysql.transaction(function(conn)
---     conn.execute("insert into todo (title, content) values('t1','c1')")
+--     conn:execute("insert into todo (title, content) values('t1','c1')")
 --     -- conn:insert(...) 同样返回 last_insert_id
---     local rows = conn.query("select * from todo where title = ?", "t1")
+--     local rows = conn:query("select * from todo where title = ?", "t1")
 --     if #rows == 0 then
 --         return false -- 回滚
 --     end

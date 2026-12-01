@@ -4,6 +4,11 @@ file.write_string("foo.txt", "foo")
 -- 二进制读取, 返回字节串
 print(file.read_bytes("foo.txt"))
 
+-- 二进制写入 (字节串)
+file.write_bytes("foo.bin", "raw")
+print(file.read_bytes("foo.bin"))  -- raw
+file.remove_file("foo.bin")
+
 print("foo.txt content: " .. file.read_string("foo.txt"))
 
 -- 存在才删除

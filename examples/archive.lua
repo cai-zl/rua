@@ -14,3 +14,12 @@ end
 
 -- tar.gz/zip 整体解压到目录
 -- gz:extract("./out")
+
+-- 读取zip文件: API 与 tar.gz 一致 (len/files/read_string/save/extract)
+local zip = archive.read_zip("examples/foo/foo.zip")
+print("zip len: " .. zip:len())
+for i, f in ipairs(zip:files()) do
+    print("zip file: " .. f .. " content: " .. zip:read_string(f))
+    zip:save(f, "zip_" .. f)
+    os.remove("zip_" .. f)
+end

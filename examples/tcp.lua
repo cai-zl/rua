@@ -16,5 +16,8 @@ local c = tcp.connect(srv:addr()) -- 可选第 2 参 timeout_ms
 c:write("hello\nworld\n")
 print(c:read_exact(12))           -- 恰好 n 字节: "echo: hello\n"
 print(c:read_line())              -- echo: world
+c:write("ping\n")
+print(c:read(5))      -- 最多 n 字节 (不保证读满): "echo:"
+print(c:read_line())  -- " ping" (清掉剩余)
 c:close()                         -- 对端 read_line 读到 nil, handler 返回
 srv:close()

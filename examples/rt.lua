@@ -39,6 +39,10 @@ local a = rt.spawn(function() util.sleep(100) return "a" end)
 local b = rt.spawn(function() util.sleep(100) return "b" end)
 print(a:wait(), b:wait())
 
+-- 第2个可选参数为传给 fn 的 args 表
+local c = rt.spawn(function(args) return "hi " .. args.name end, { name = "tom" })
+print(c:wait())  -- hi tom
+
 -- 退出前清理 (注册倒序), 在 mqtt 断开 / 连接池关闭之前执行
 -- rt.on_shutdown(function() print("bye") end)
 -- 以退出码结束: 先跑 on_shutdown 与资源关闭; 不要用 os.exit (跳过这些)
