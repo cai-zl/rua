@@ -47,6 +47,7 @@ rua run             # 执行任务（无任务名执行 default）；rua ls 列�
 | `geo` | `std` | 地理计算：geodesic 距离、方位角、目的地坐标 |
 | `log` | `std` | 带本地时间戳的彩色日志：trace / debug / info / warn / error，任意个数、类型参数（table 输出 JSON）；`set_level` / `get_level` 级别过滤；`set_file` 同时追加到文件；`set_time_format` 时间格式（默认 `yyyy-MM-dd HH:mm:ss`）；`log.new(name)` 带前缀、可独立设级别的 logger |
 | `serde` | `std` | table ↔ JSON / XML / TOML / YAML（XML：`@key` 属性、`#text` 文本、数组为重复元素）：to_json / from_json / to_xml / from_xml / to_toml / from_toml / to_yaml / from_yaml；`null` 为 JSON null 标记值（不等于 nil） |
+| `config` | `std` | 配置文件：`config.load(path, format?)` 按扩展名识别 TOML / YAML（yml）/ INI / JSON，返回 table 并记为当前配置（扩展名识别不出时须显式 format）；`config.get("a.b", default?)` 点分路径取值，缺键返回 default（无则 nil）；由 config-rs 解析，INI 值一律字符串（成对引号去掉、`\\` 为转义、不支持行内注释），TOML datetime 为字符串 |
 | `str` | `std` | split / trim 系列 / starts_with / ends_with / replace（纯文本替换）/ url_encode / url_decode |
 | `list` | `std` | Lua 列表（1 基索引）：push / pop / get / set / insert / remove / clear / to_table |
 | `util` | `std` | sleep / uuid / `timestamp_ms` / `now` 本地时间 / `format_time` / `parse_time`（时间格式化与解析）/ md5 / sha256 / hmac_sha256 / 环境变量 get_env / set_env / base64 编解码 / cwd |

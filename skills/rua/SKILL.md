@@ -14,7 +14,7 @@ argument-hint: "[lua <script.lua> [args...] | run <task> [args...]] "
 
 # Building projects with rua
 
-`rua` is one self-contained binary: Lua 5.4 plus 23 built-in modules
+`rua` is one self-contained binary: Lua 5.4 plus 24 built-in modules
 (filesystem, archive, HTTP client + server, MySQL, MQTT (+ mq facade), task scheduling
 incl. cron, JSON/XML/TOML/YAML, channels, geo, logging) compiled in. Assume `rua` is already installed and on `PATH`
 (otherwise substitute the full path to the binary in the commands below).
@@ -255,6 +255,15 @@ local serde = require("serde")
 serde.to_json(t) serde.from_json(s)      -- JSON null <-> serde.null (userdata, ~= nil)
 serde.to_xml(name, t) serde.from_xml(s)  -- @key = attribute, #text = text, arrays = repeated tags
 serde.to_toml(t) serde.from_toml(s) serde.to_yaml(t) serde.from_yaml(s)  -- TOML: no null / datetime
+
+local config = require("config")
+config.load(path, format?)            -- toml / yaml (yml) / ini / json by extension, else `format`;
+                                      -- returns the table and makes it the current config; read errors raise
+config.get("a.b", default?)           -- dotted lookup on the current config; default (nil) when a key
+                                      -- is missing; before any load raises "no config loaded"
+                                      -- parsed by config-rs; values map like serde.from_json (JSON null ->
+                                      -- serde.null, TOML datetime -> string); INI values are always strings,
+                                      -- paired quotes stripped, `\` escapes, no inline comments
 
 local str = require("str")
 str.split(s, pat) str.trim(s) str.trim_start(s) str.trim_end(s)

@@ -6,7 +6,7 @@ edition = "2024"
 # 目录 = feature: src/module/<目录> 下的模块依赖该目录 feature 上的第三方依赖
 [features]
 default = ["std", "rt"]
-std = ["dep:base64", "dep:colored", "dep:geo", "dep:hmac", "dep:md-5", "dep:percent-encoding", "dep:quick-xml", "dep:serde_yaml_ng", "dep:sha2", "dep:toml"]
+std = ["dep:base64", "dep:config", "dep:colored", "dep:geo", "dep:hmac", "dep:md-5", "dep:percent-encoding", "dep:quick-xml", "dep:serde_yaml_ng", "dep:sha2", "dep:toml"]
 rt = ["dep:cron"]
 archive = ["dep:flate2", "dep:tar", "dep:zip"]
 net = ["dep:http-body-util", "dep:hyper", "dep:hyper-util", "dep:reqwest"]
@@ -21,6 +21,7 @@ sqlite = ["dep:sqlx", "sqlx/sqlite"]
 anyhow = { version = "1" }
 base64 = { version = "0.22", optional = true }
 clap = { version = "4", features = ["derive"] }
+config = { version = "0.15", default-features = false, features = ["toml", "json", "yaml", "ini"], optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1" }
 tokio = { version = "1", features = ["full"] }

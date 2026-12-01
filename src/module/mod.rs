@@ -51,15 +51,16 @@ use self::project::ProjectModule;
 use self::rt::{ext::ExtModule, rt::RtModule, task::TaskModule};
 #[cfg(feature = "std")]
 use self::std::{
-    chan::ChanModule, cmd::CmdModule, file::FileModule, geo::GeoModule, list::ListModule,
-    log::LogModule, serde::SerdeModule, str::StrModule, util::UtilModule,
+    chan::ChanModule, cmd::CmdModule, config::ConfigModule, file::FileModule, geo::GeoModule,
+    list::ListModule, log::LogModule, serde::SerdeModule, str::StrModule, util::UtilModule,
 };
 
 /// 全部内置模块名 (与 feature 无关, 字母序); contract test 据此区分"未编译进本次构建"与"不存在"
 #[cfg(test)]
 pub(crate) const ALL: &[&str] = &[
-    "archive", "cache", "chan", "cmd", "db", "ext", "file", "geo", "http", "list", "log", "mq",
-    "mqtt", "mysql", "pgsql", "project", "redis", "rt", "serde", "sqlite", "str", "task", "util",
+    "archive", "cache", "chan", "cmd", "config", "db", "ext", "file", "geo", "http", "list", "log",
+    "mq", "mqtt", "mysql", "pgsql", "project", "redis", "rt", "serde", "sqlite", "str", "task",
+    "util",
 ];
 
 /// 内置模块表 (唯一来源): rua lua 按此全量注册, 项目模式按 project.dep 声明按名注册; 未启用的 feature 不在表里
@@ -82,6 +83,8 @@ pub(crate) const BUILTIN: &[(&str, fn(&'static Lua) -> anyhow::Result<()>)] = &[
     (RedisModule::NAME, RedisModule::registry),
     #[cfg(feature = "std")]
     (SerdeModule::NAME, SerdeModule::registry),
+    #[cfg(feature = "std")]
+    (ConfigModule::NAME, ConfigModule::registry),
     #[cfg(feature = "std")]
     (UtilModule::NAME, UtilModule::registry),
     #[cfg(feature = "std")]

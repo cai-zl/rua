@@ -1,6 +1,7 @@
 //! 语言/系统基础: 字符串、列表、编解码、地理、日志、工具、通道、进程、文件
 pub(crate) mod chan;
 pub(crate) mod cmd;
+pub(crate) mod config;
 pub(crate) mod file;
 pub(crate) mod geo;
 pub(crate) mod list;
