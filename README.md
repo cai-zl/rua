@@ -94,6 +94,28 @@ end
 - **生命周期**：脚本结束（含报错）后自动执行 `rt.on_shutdown` Lua 钩子（注册倒序，此时 mqtt/mysql 仍可用），然后断开 mqtt、关闭 mysql 连接池并中止后台任务（`cmd.spawn` 尚未退出的子进程也会被终止）；`rt.wait_ctrl_c()` 等待退出信号（Unix 下 SIGTERM 同样结束等待）；主动退出用 `rt.exit(code)`，不要用 `os.exit`（会跳过清理）。
 - **信任边界**：rua 完全信任所运行的脚本——`file` / `cmd` / `http` / `mysql` 等模块无沙箱，请勿运行不可信脚本。
 
+## 项目开发规范
+
+目录名、文件名一律小写 snake_case（如 `user_profile`），不用 `-`、空格或大写；`rua new <name> --full` / `rua init --full` 生成的骨架就是标准结构。
+
+| 路径 | 用途 | 命名规则 |
+|---|---|---|
+| `rua.lua` | 项目清单：`project.dep` / `project.task` | 固定文件名，位于项目根目录 |
+| `main.lua` | `default` 任务入口 | 固定文件名；`test` 任务入口固定为 `tests/run.lua`；其他任务的入口脚本放根目录，`<task>.lua`（任务名同样 snake_case） |
+| `etc/` | 配置文件，`config.load("etc/config.<ext>")` | 按用途命名，扩展名决定格式：`config.toml` / `redis.yaml` |
+| `src/` | 业务模块 | `<模块名>.lua`，可分子目录：`src/user/profile.lua` ↔ `require("src.user.profile")` |
+| `ext/` | 扩展模块（文件 return table，可跨项目复用） | `<name>.lua` ↔ `require("<name>")`，点视作子目录 |
+| `tests/` | 测试 | `test_<被测模块>.lua`（`tests/test_app.lua` ↔ `src/app.lua`），平铺不分子目录 |
+| `scripts/` | 一次性脚本，`rua lua scripts/<动作>.lua` | `<动作>.lua`，如 `scripts/clean_cache.lua` |
+| `logs/` | 运行日志 | `log.set_file("logs/<name>.log")`（脚手架 `.gitignore` 已忽略） |
+
+Lua 代码沿用 Lua 通行风格，不另定规则：
+
+- 变量、函数 `lower_snake_case`（`user_name`、`fetch_orders`），常量 `UPPER_SNAKE_CASE`（`MAX_RETRY`），不用 camelCase。
+- 一律 `local`，不定义全局变量；对外暴露通过模块 table。
+- 模块文件返回与文件同名的 table：`local app = {}` … `return app`；公开函数写 `function app.hello()`，私有函数写 `local function helper()`。
+- 缩进 4 空格。
+
 ## 新增模块
 
 1. 在 `src/module/<目录>/` 下新建文件，实现 `LuaModule` trait（目录 = 一个 Cargo feature：`std` / `rt` / `archive` / `net` / `mq` / `db` / `cache`）：

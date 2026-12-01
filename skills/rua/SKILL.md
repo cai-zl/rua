@@ -80,10 +80,32 @@ end, "运行 main.lua")
 - Local modules: `require("lib")` searches the script's own directory first
   (prepended to `package.path` at startup), then the cwd; `dofile`/`loadfile`,
   `rt.execute`/`rt.load_func` still load by cwd-relative path.
-- `--full` scaffold: adds `etc/config.toml` (`config.load(path)` + `config.get("a.b")`),
-  `ext/` (one table per file; once `ext` is registered, `require("<name>")` lazily
-  loads `ext/<name>.lua`, `ext.reload` hot-reloads), `tests/` (`rua run test` runs
-  every `tests/test_*.lua`, failing files exit 1), `scripts/`, `README.md`, `.gitignore`.
+
+### Naming & structure (the `--full` scaffold is the canonical layout)
+
+Directory and file names are lowercase `snake_case` (`user_profile`) — no `-`, spaces
+or capitals; task names too (`project.task("clean_cache", ...)`). The scaffold also
+writes `README.md` and `.gitignore` (ignores `logs/`).
+
+| path | purpose | naming |
+|---|---|---|
+| `rua.lua` | manifest (`project.dep` / `project.task`) | fixed name, project root |
+| `main.lua` | `default` task entry | fixed name; the `test` task entry is `tests/run.lua`; other task entries live at the root as `<task>.lua` |
+| `etc/` | config files, `config.load("etc/config.<ext>")` | by purpose, extension picks the format: `config.toml`, `redis.yaml` |
+| `src/` | business modules | `<module>.lua`, subdirectories allowed: `src/user/profile.lua` ↔ `require("src.user.profile")` |
+| `ext/` | extension modules (file returns a table) | `<name>.lua` ↔ `require("<name>")`, dots = subdirectories |
+| `tests/` | tests | `test_<module>.lua` (`tests/test_app.lua` ↔ `src/app.lua`), flat — `rua run test` runs every `tests/test_*.lua`, failing files exit 1 |
+| `scripts/` | one-off scripts | `<verb>.lua`, e.g. `scripts/clean_cache.lua` via `rua lua scripts/<verb>.lua` |
+| `logs/` | runtime logs | `log.set_file("logs/<name>.log")` |
+
+- Lua code follows standard Lua style, no extra rules: variables/functions
+  `lower_snake_case` (`user_name`, `fetch_orders`), constants `UPPER_SNAKE_CASE`
+  (`MAX_RETRY`), never camelCase.
+- Always `local` — no globals; expose through the module table.
+- A module file returns a table named after the file: `local app = {}` …
+  `return app`; public functions `function app.hello()`, private ones
+  `local function helper()`.
+- 4-space indent.
 
 ## Running & debugging
 
