@@ -13,7 +13,7 @@ pub type ShutdownFn = Box<dyn Fn() -> Pin<Box<dyn Future<Output = ()> + Send>> +
 pub struct RuntimeState {
     tasks: Mutex<Vec<(String, AbortHandle)>>,
     on_error: Mutex<Option<LuaFunction>>,
-    shutdowns: Mutex<Vec<ShutdownFn>>,
+    shutdowns: Mutex<Vec<(u64, ShutdownFn)>>,
     lua_shutdowns: Mutex<Vec<LuaFunction>>,
     next_id: AtomicU64,
 }
@@ -42,7 +42,8 @@ impl RuntimeState {
     /// 登记后台任务; 同名任务 (如 mqtt 重连) 替换旧条目
     pub fn track(&self, name: &str, handle: AbortHandle) {
         let mut tasks = self.tasks.lock().unwrap();
-        tasks.retain(|(n, _)| n != name);
+        // 已结束的任务无需再 abort: 顺带清掉, 否则长期脚本反复 rt.spawn/cmd.spawn 会无限增长
+        tasks.retain(|(n, h)| n != name && !h.is_finished());
         tasks.push((name.to_string(), handle));
     }
 
@@ -52,9 +53,21 @@ impl RuntimeState {
         self.track(&format!("bg-{id}"), handle);
     }
 
-    /// 登记脚本结束/进程退出前的资源关闭动作
-    pub fn on_shutdown(&self, f: ShutdownFn) {
-        self.shutdowns.lock().unwrap().push(f);
+    /// 登记脚本结束/进程退出前的资源关闭动作; 返回 id 供 off_shutdown 撤销
+    pub fn on_shutdown(&self, f: ShutdownFn) -> u64 {
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        self.shutdowns.lock().unwrap().push((id, f));
+        id
+    }
+
+    /// 撤销尚未执行的关闭动作 (如已退出的子进程不再需要 kill); id 不存在 (钩子已被 shutdown 取走) 时无操作
+    pub fn off_shutdown(&self, id: u64) {
+        self.shutdowns.lock().unwrap().retain(|(i, _)| *i != id);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn shutdown_hook_count(&self) -> usize {
+        self.shutdowns.lock().unwrap().len()
     }
 
     /// 登记 rt.on_shutdown 的 Lua 清理钩子; shutdown 时按注册倒序执行
@@ -90,8 +103,8 @@ impl RuntimeState {
                 self.report_error("shutdown", &e.to_string()).await;
             }
         }
-        let fns: Vec<ShutdownFn> = std::mem::take(&mut *self.shutdowns.lock().unwrap());
-        for f in fns {
+        let fns: Vec<(u64, ShutdownFn)> = std::mem::take(&mut *self.shutdowns.lock().unwrap());
+        for (_, f) in fns {
             f().await;
         }
         for (_, handle) in self.tasks.lock().unwrap().drain(..) {
@@ -103,5 +116,41 @@ impl RuntimeState {
 impl Default for RuntimeState {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[tokio::test]
+    async fn track_prunes_finished_tasks() {
+        let state = RuntimeState::new();
+        let mut joins = Vec::new();
+        for _ in 0..50 {
+            let j = tokio::spawn(async {});
+            state.track_auto(j.abort_handle());
+            joins.push(j);
+        }
+        for j in joins {
+            j.await.unwrap();
+        }
+        let live = tokio::spawn(std::future::pending::<()>());
+        state.track_auto(live.abort_handle());
+        assert_eq!(
+            state.tasks.lock().unwrap().len(),
+            1,
+            "finished tasks must be pruned"
+        );
+        live.abort();
+    }
+
+    #[test]
+    fn off_shutdown_removes_only_matching_hook() {
+        let state = RuntimeState::new();
+        let first = state.on_shutdown(Box::new(|| Box::pin(async {})));
+        let _second = state.on_shutdown(Box::new(|| Box::pin(async {})));
+        state.off_shutdown(first);
+        assert_eq!(state.shutdowns.lock().unwrap().len(), 1);
     }
 }

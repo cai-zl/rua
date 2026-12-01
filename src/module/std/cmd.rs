@@ -123,7 +123,7 @@ impl Cmd {
         // 脚本结束/rt.exit 时终止尚未退出的子进程并等退出码落地, 否则 abort 中断记录任务, wait 永远拿不到状态
         let hook_kill = kill.clone();
         let hook_exit = exit_rx.clone();
-        state.on_shutdown(Box::new(move || {
+        let hook_id = state.on_shutdown(Box::new(move || {
             let kill = hook_kill.clone();
             let mut exit = hook_exit.clone();
             Box::pin(async move {
@@ -151,6 +151,8 @@ impl Cmd {
                     task_exit.send_replace(Some(-1));
                 }
             }
+            // 子进程已退出: 撤销 shutdown 钩子, 否则反复 spawn 会无限累积
+            report_state.off_shutdown(hook_id);
         });
         state.track_auto(handle.abort_handle());
         Ok(Spawned {
@@ -386,6 +388,12 @@ mod cmd_test {
         .exec_async()
         .await
         .unwrap();
+        // 子进程退出后钩子已撤销, 反复 spawn 不会累积
+        assert_eq!(
+            RuntimeState::get(lua).shutdown_hook_count(),
+            0,
+            "exited spawns must drop their shutdown hook"
+        );
     }
 
     #[tokio::test]
