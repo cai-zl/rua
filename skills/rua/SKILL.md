@@ -30,12 +30,17 @@ rua ls                        list tasks (definition order)
 ```
 
 - The old bare entry is gone: `rua myscript.lua` errors with
-  `unknown command`; scripts always go through `rua lua`.
+  `unrecognized subcommand`; scripts always go through `rua lua`.
 - `rua run`/`rua ls`/`rua add` walk up from the cwd to find `rua.lua` and
   switch the cwd to the project root — task-relative paths resolve against
   the manifest directory (like `make -C`).
-- Errors exit 1 via `Error: ...` on stderr; `rua` with no args prints usage
-  and exits 0.
+- Args after `<script.lua>` / `<task>` pass through verbatim, hyphens included;
+  a first arg of exactly `-h`/`--help` shows that subcommand's help, so pass it
+  after `--` (`rua lua s.lua -- --help`; the `--` itself is not forwarded).
+- Usage errors (unrecognized subcommand, missing `<script.lua>`/`<name>`)
+  exit 2 with clap's `error: ...` on stderr; runtime errors exit 1 via
+  `Error: ...` on stderr; `rua` with no args prints usage and exits 0.
+  `rua --help` / `rua help <subcommand>` print per-subcommand help.
 
 ## Project layout (verified pattern)
 

@@ -86,7 +86,7 @@ end
 ```
 ## 运行语义
 
-- **脚本参数与本地模块**：`rua lua <script> [args...]` 的参数写入全局 `arg`（`arg[0]` 为脚本路径，`arg[1..]` 为命令行参数）；`require` 优先按脚本目录查找，其次 cwd。
+- **脚本参数与本地模块**：`rua lua <script> [args...]` 的参数写入全局 `arg`（`arg[0]` 为脚本路径，`arg[1..]` 为命令行参数）；`require` 优先按脚本目录查找，其次 cwd。脚本名（`rua run` 为任务名）之后的参数原样透传，含 `-` 开头的选项；紧随其后的第一个参数若是 `-h`/`--help` 会显示该子命令帮助，需透传时用 `--` 分隔（`rua lua s.lua -- --help`，`--` 本身不传给脚本）。
 - **并发模型**：单 Lua 虚拟机内协作式调度——mqtt 回调、定时任务、`schedule` 共享一个执行通道，一个 handler 里的长同步循环会阻塞其他 Lua 侧工作（Rust 侧 IO 不受影响）。`task.new` 第 4 参数、`rt.schedule` 第 3 参数可设 handler 超时(ms)，超时中断本次执行。`rt.spawn(fn, args?)` 把函数放到后台并发执行，句柄 `:wait` 汇总返回值、`:stop` 中止；Lua 执行仍串行，只有 IO 并行。
 - **后台错误**：默认打印到 stdout；`rt.on_error(function(source, err) ... end)` 可接管 task / schedule / spawn / mqtt / cmd 的后台失败。
 - **生命周期**：脚本结束（含报错）后自动执行 `rt.on_shutdown` Lua 钩子（注册倒序，此时 mqtt/mysql 仍可用），然后断开 mqtt、关闭 mysql 连接池并中止后台任务（`cmd.spawn` 尚未退出的子进程也会被终止）；`rt.wait_ctrl_c()` 等待退出信号（Unix 下 SIGTERM 同样结束等待）；主动退出用 `rt.exit(code)`，不要用 `os.exit`（会跳过清理）。
