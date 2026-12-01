@@ -234,7 +234,7 @@ impl LuaModule for LogModule {
 
 #[cfg(test)]
 mod log_test {
-    use crate::module::log::LogModule;
+    use crate::module::std::log::LogModule;
     use crate::module::testing;
 
     /// 级别 / 时间格式 / 文件 sink 是进程级 static, 只保留这一个测试串行覆盖全部行为; 断言读文件内容 (与 stdout 同一行, 无颜色)

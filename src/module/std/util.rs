@@ -36,7 +36,8 @@ impl UtilModule {
         };
         let fmt = fmt.as_deref().unwrap_or(DEFAULT_FMT);
         // chrono 的 format 遇到非法格式串会 panic, 先校验
-        if chrono::format::StrftimeItems::new(fmt).any(|it| matches!(it, chrono::format::Item::Error))
+        if chrono::format::StrftimeItems::new(fmt)
+            .any(|it| matches!(it, chrono::format::Item::Error))
         {
             return Err(LuaError::RuntimeError(format!(
                 "invalid time format `{fmt}`"
@@ -152,7 +153,7 @@ const DEFAULT_FMT: &str = "%Y-%m-%d %H:%M:%S";
 mod test {
 
     use crate::module::testing;
-    use crate::module::util::UtilModule;
+    use crate::module::std::util::UtilModule;
 
     #[test]
     fn test() {

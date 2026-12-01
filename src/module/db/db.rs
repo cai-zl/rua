@@ -9,7 +9,13 @@ use std::sync::Arc;
 
 use anyhow::Context;
 use mlua::prelude::*;
-use sqlx::{Database, MySql, Pool, Postgres, Sqlite, Transaction};
+use sqlx::{Database, Pool, Transaction};
+#[cfg(feature = "mysql")]
+use sqlx::MySql;
+#[cfg(feature = "pgsql")]
+use sqlx::Postgres;
+#[cfg(feature = "sqlite")]
+use sqlx::Sqlite;
 use tokio::sync::RwLock;
 
 use crate::core::state::RuntimeState;
@@ -336,16 +342,22 @@ pub(crate) fn register_backend<DB: Driver>(
 /// db 当前绑定的后端 (持有 Arc, 克隆即释放 db 锁)
 #[derive(Clone)]
 pub(crate) enum Backend {
+    #[cfg(feature = "mysql")]
     MySql(DbState<MySql>),
+    #[cfg(feature = "sqlite")]
     Sqlite(DbState<Sqlite>),
+    #[cfg(feature = "pgsql")]
     Pg(DbState<Postgres>),
 }
 
 impl Backend {
     pub(crate) fn name(&self) -> &'static str {
         match self {
+            #[cfg(feature = "mysql")]
             Backend::MySql(_) => <MySql as Driver>::NAME,
+            #[cfg(feature = "sqlite")]
             Backend::Sqlite(_) => <Sqlite as Driver>::NAME,
+            #[cfg(feature = "pgsql")]
             Backend::Pg(_) => <Postgres as Driver>::NAME,
         }
     }
@@ -357,8 +369,11 @@ impl Backend {
         params: LuaVariadic<LuaValue>,
     ) -> LuaResult<Option<LuaTable>> {
         match self {
+            #[cfg(feature = "mysql")]
             Backend::MySql(s) => op_query::<MySql>(s, lua, sql, params).await,
+            #[cfg(feature = "sqlite")]
             Backend::Sqlite(s) => op_query::<Sqlite>(s, lua, sql, params).await,
+            #[cfg(feature = "pgsql")]
             Backend::Pg(s) => op_query::<Postgres>(s, lua, sql, params).await,
         }
     }
@@ -369,8 +384,11 @@ impl Backend {
         params: LuaVariadic<LuaValue>,
     ) -> LuaResult<u64> {
         match self {
+            #[cfg(feature = "mysql")]
             Backend::MySql(s) => op_execute::<MySql>(s, sql, params).await,
+            #[cfg(feature = "sqlite")]
             Backend::Sqlite(s) => op_execute::<Sqlite>(s, sql, params).await,
+            #[cfg(feature = "pgsql")]
             Backend::Pg(s) => op_execute::<Postgres>(s, sql, params).await,
         }
     }
@@ -381,8 +399,11 @@ impl Backend {
         params: LuaVariadic<LuaValue>,
     ) -> LuaResult<Option<i64>> {
         match self {
+            #[cfg(feature = "mysql")]
             Backend::MySql(s) => op_insert::<MySql>(s, sql, params).await,
+            #[cfg(feature = "sqlite")]
             Backend::Sqlite(s) => op_insert::<Sqlite>(s, sql, params).await,
+            #[cfg(feature = "pgsql")]
             Backend::Pg(s) => op_insert::<Postgres>(s, sql, params).await,
         }
     }
@@ -393,47 +414,66 @@ impl Backend {
         callback: LuaFunction,
     ) -> LuaResult<LuaValue> {
         match self {
+            #[cfg(feature = "mysql")]
             Backend::MySql(s) => op_transaction::<MySql>(s, lua, callback).await,
+            #[cfg(feature = "sqlite")]
             Backend::Sqlite(s) => op_transaction::<Sqlite>(s, lua, callback).await,
+            #[cfg(feature = "pgsql")]
             Backend::Pg(s) => op_transaction::<Postgres>(s, lua, callback).await,
         }
     }
 }
 
-/// db.use 的入参校验: 必须是 package.loaded 里 mysql / sqlite / pgsql 之一的那个 table
+/// db.use 的入参校验: 必须是 package.loaded 里已编译驱动 (mysql / sqlite / pgsql) 之一的那个 table
 pub(crate) fn backend_from_module(lua: &Lua, module: &LuaTable) -> LuaResult<Backend> {
     let loaded = lua
         .globals()
         .get::<LuaTable>("package")?
         .get::<LuaTable>("loaded")?;
-    for name in [
-        <MySql as Driver>::NAME,
-        <Sqlite as Driver>::NAME,
-        <Postgres as Driver>::NAME,
-    ] {
-        if let Ok(t) = loaded.get::<LuaTable>(name) {
+    // 未编译的驱动不在候选里
+    let candidates: &[(&str, fn(&Lua) -> Option<Backend>)] = &[
+        #[cfg(feature = "mysql")]
+        (
+            <MySql as Driver>::NAME,
+            |lua| {
+                lua.app_data_ref::<DbState<MySql>>()
+                    .map(|s| Backend::MySql(s.clone()))
+            },
+        ),
+        #[cfg(feature = "sqlite")]
+        (
+            <Sqlite as Driver>::NAME,
+            |lua| {
+                lua.app_data_ref::<DbState<Sqlite>>()
+                    .map(|s| Backend::Sqlite(s.clone()))
+            },
+        ),
+        #[cfg(feature = "pgsql")]
+        (
+            <Postgres as Driver>::NAME,
+            |lua| {
+                lua.app_data_ref::<DbState<Postgres>>()
+                    .map(|s| Backend::Pg(s.clone()))
+            },
+        ),
+    ];
+    for (name, state) in candidates {
+        if let Ok(t) = loaded.get::<LuaTable>(*name) {
             if t.to_pointer() == module.to_pointer() {
-                let missing = || LuaError::RuntimeError(format!("{name} module not loaded"));
-                return match name {
-                    "mysql" => lua
-                        .app_data_ref::<DbState<MySql>>()
-                        .map(|s| Backend::MySql(s.clone()))
-                        .ok_or_else(missing),
-                    "sqlite" => lua
-                        .app_data_ref::<DbState<Sqlite>>()
-                        .map(|s| Backend::Sqlite(s.clone()))
-                        .ok_or_else(missing),
-                    _ => lua
-                        .app_data_ref::<DbState<Postgres>>()
-                        .map(|s| Backend::Pg(s.clone()))
-                        .ok_or_else(missing),
-                };
+                return state(lua).ok_or_else(|| {
+                    LuaError::RuntimeError(format!("{name} module not loaded"))
+                });
             }
         }
     }
-    Err(LuaError::RuntimeError(
-        "db.use expects a database module: mysql, sqlite or pgsql".into(),
-    ))
+    Err(LuaError::RuntimeError(format!(
+        "db.use expects a database module: {}",
+        candidates
+            .iter()
+            .map(|(n, _)| *n)
+            .collect::<Vec<_>>()
+            .join(", ")
+    )))
 }
 
 fn not_bound() -> LuaError {
@@ -463,8 +503,11 @@ impl LuaModule for DbModule {
                 async move {
                     let backend = backend_from_module(&lua, &module_arg)?;
                     let connected = match &backend {
+                        #[cfg(feature = "mysql")]
                         Backend::MySql(s) => s.read().await.is_some(),
+                        #[cfg(feature = "sqlite")]
                         Backend::Sqlite(s) => s.read().await.is_some(),
+                        #[cfg(feature = "pgsql")]
                         Backend::Pg(s) => s.read().await.is_some(),
                     };
                     if !connected {
@@ -541,11 +584,18 @@ impl LuaModule for DbModule {
 #[cfg(test)]
 mod test {
     use mlua::prelude::*;
-    use sqlx::{MySql, Postgres, Sqlite};
+    #[cfg(feature = "mysql")]
+    use sqlx::MySql;
+    #[cfg(feature = "pgsql")]
+    use sqlx::Postgres;
+    #[cfg(feature = "sqlite")]
+    use sqlx::Sqlite;
 
     use super::DbModule;
+    #[cfg(feature = "mysql")]
     use crate::module::LuaModule;
-    use crate::module::mysql::MySqlModule;
+    #[cfg(feature = "mysql")]
+    use crate::module::db::mysql::MySqlModule;
     use crate::module::testing::lua_with;
 
     #[test]
@@ -560,33 +610,44 @@ mod test {
         ]
         .into();
         // 绑定链构造成功 (真实执行需在线服务)
-        let mut q = sqlx::query::<MySql>("select 1");
-        for p in ok.clone() {
-            q = crate::module::mysql::bind_one(q, p).unwrap();
+        let bad = || LuaValue::Table(lua.create_table().unwrap());
+        #[cfg(feature = "mysql")]
+        {
+            let mut q = sqlx::query::<MySql>("select 1");
+            for p in ok.iter().cloned() {
+                q = crate::module::db::mysql::bind_one(q, p).unwrap();
+            }
+            assert!(
+                crate::module::db::mysql::bind_one(sqlx::query::<MySql>("select 1"), bad()).is_err()
+            );
         }
-        let mut q = sqlx::query::<Sqlite>("select 1");
-        for p in ok.clone() {
-            q = crate::module::sqlite::bind_one(q, p).unwrap();
+        #[cfg(feature = "sqlite")]
+        {
+            let mut q = sqlx::query::<Sqlite>("select 1");
+            for p in ok.iter().cloned() {
+                q = crate::module::db::sqlite::bind_one(q, p).unwrap();
+            }
+            assert!(
+                crate::module::db::sqlite::bind_one(sqlx::query::<Sqlite>("select 1"), bad())
+                    .is_err()
+            );
         }
-        let mut q = sqlx::query::<Postgres>("select 1");
-        for p in ok {
-            q = crate::module::pgsql::bind_one(q, p).unwrap();
+        #[cfg(feature = "pgsql")]
+        {
+            let mut q = sqlx::query::<Postgres>("select 1");
+            for p in ok.iter().cloned() {
+                q = crate::module::db::pgsql::bind_one(q, p).unwrap();
+            }
+            assert!(
+                crate::module::db::pgsql::bind_one(sqlx::query::<Postgres>("select 1"), bad())
+                    .is_err()
+            );
         }
-        let bad = LuaValue::Table(lua.create_table().unwrap());
-        assert!(
-            crate::module::mysql::bind_one(sqlx::query::<MySql>("select 1"), bad.clone()).is_err()
-        );
-        assert!(
-            crate::module::sqlite::bind_one(sqlx::query::<Sqlite>("select 1"), bad.clone())
-                .is_err()
-        );
-        assert!(crate::module::pgsql::bind_one(sqlx::query::<Postgres>("select 1"), bad).is_err());
     }
 
     #[tokio::test]
-    async fn db_offline_errors() {
+    async fn db_not_bound_test() {
         let lua = lua_with::<DbModule>();
-        MySqlModule::registry(lua).unwrap();
         let e = lua
             .load("require('db').query('select 1')")
             .exec_async()
@@ -601,6 +662,13 @@ mod test {
             .unwrap_err()
             .to_string();
         assert!(e.contains("db.use expects a database module"), "{e}");
+    }
+
+    #[cfg(feature = "mysql")]
+    #[tokio::test]
+    async fn db_use_requires_connected_backend_test() {
+        let lua = lua_with::<DbModule>();
+        MySqlModule::registry(lua).unwrap();
         let e = lua
             .load("require('db').use(require('mysql'))")
             .exec_async()

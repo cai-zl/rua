@@ -18,7 +18,15 @@ fn examples_compile_and_require_known_modules() -> anyhow::Result<()> {
         // 示例可通过 ext.register / ext.load 注册非内置模块后再 require
         let mut known = first_string_args(&src, "ext.register");
         known.extend(first_string_args(&src, "ext.load"));
-        for name in first_string_args(&src, "require") {
+        let requires = first_string_args(&src, "require");
+        // 裁剪构建: 示例依赖的内置模块未编译进本次构建时跳过 (名字在 ALL 里但不在 BUILTIN 里)
+        if requires
+            .iter()
+            .any(|n| module::ALL.contains(&n.as_str()) && !module::is_builtin(n))
+        {
+            continue;
+        }
+        for name in requires {
             assert!(
                 module::is_builtin(&name) || known.contains(&name),
                 "{} requires unknown module `{}`",

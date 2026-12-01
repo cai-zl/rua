@@ -47,7 +47,12 @@ pub struct TaskModule {
 impl TaskModule {
     fn new(
         lua: &Lua,
-        (r#type, handler, sched, timeout_ms): (TaskType, LuaFunction, Option<LuaValue>, Option<u64>),
+        (r#type, handler, sched, timeout_ms): (
+            TaskType,
+            LuaFunction,
+            Option<LuaValue>,
+            Option<u64>,
+        ),
     ) -> LuaResult<Self> {
         let (interval, schedule) = match r#type {
             TaskType::Once => (None, None),
@@ -68,8 +73,11 @@ impl TaskModule {
                     }
                 };
                 // 5 段 (分 时 日 月 周) 补秒位; cron crate 要求秒在最前
-                let expr =
-                    if expr.split_whitespace().count() == 5 { format!("0 {expr}") } else { expr };
+                let expr = if expr.split_whitespace().count() == 5 {
+                    format!("0 {expr}")
+                } else {
+                    expr
+                };
                 let schedule = expr.parse::<cron::Schedule>().map_err(|e| {
                     LuaError::RuntimeError(format!("invalid cron expression `{expr}`: {e}"))
                 })?;
@@ -345,10 +353,12 @@ mod task_test {
     use mlua::AnyUserData;
     use mlua::prelude::*;
 
-    use crate::module::LuaModule;
-    use crate::module::task::TaskModule;
+    use crate::module::rt::task::TaskModule;
     use crate::module::testing;
-    use crate::module::util::UtilModule;
+    #[cfg(feature = "std")]
+    use crate::module::LuaModule;
+    #[cfg(feature = "std")]
+    use crate::module::std::util::UtilModule;
 
     async fn global_count(lua: &Lua) -> i64 {
         lua.globals().get("count").unwrap()
@@ -428,6 +438,7 @@ mod task_test {
         assert_eq!(global_count(lua).await, 3);
     }
 
+    #[cfg(feature = "std")]
     #[tokio::test]
     async fn timeout_test() {
         let lua = testing::lua_with::<TaskModule>();
@@ -449,6 +460,7 @@ mod task_test {
     }
 
     // handler 耗时超过间隔时, 相邻两次开始时间的间隔仍应 >= 耗时 + 间隔 (Burst 会变成背靠背 ~120ms)
+    #[cfg(feature = "std")]
     #[tokio::test]
     async fn slow_handler_keeps_gap_test() {
         let lua = testing::lua_with::<TaskModule>();

@@ -261,6 +261,8 @@ mod test {
         std::fs::remove_dir_all(&root).unwrap();
     }
 
+    // 依赖 std 的 str/log 示例模块
+    #[cfg(feature = "std")]
     #[test]
     fn lazy_require_is_gated_by_declared_deps() {
         let lua = testing::lua_with::<ProjectModule>();

@@ -247,8 +247,10 @@ impl HttpModule {
                             builder = builder.header(k, v);
                         }
                     }
-                    let body_bytes =
-                        body.as_ref().map(|b| b.as_bytes().to_vec()).unwrap_or_default();
+                    let body_bytes = body
+                        .as_ref()
+                        .map(|b| b.as_bytes().to_vec())
+                        .unwrap_or_default();
                     builder
                         .body(Full::new(Bytes::from(body_bytes)))
                         .map_err(|e| LuaError::RuntimeError(format!("invalid response: {e}")))
@@ -404,7 +406,7 @@ impl IntoLua for HttpResponse {
 #[cfg(test)]
 mod test {
     use super::*;
-    use crate::module::http::HttpModule;
+    use crate::module::net::http::HttpModule;
     use crate::module::testing;
 
     // 离线可跑: 参数校验都在发网络请求之前返回错误

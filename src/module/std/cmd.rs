@@ -279,7 +279,7 @@ mod cmd_test {
     use mlua::prelude::*;
 
     use crate::core::state::RuntimeState;
-    use crate::module::cmd::CmdModule;
+    use crate::module::std::cmd::CmdModule;
     use crate::module::testing;
 
     /// 跨平台: PROG PRE <line> 即执行一条 shell 命令行 (Windows: cmd /C, 其他: sh -c)

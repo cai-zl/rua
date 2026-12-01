@@ -270,7 +270,7 @@ impl XmlElement {
 #[cfg(test)]
 mod test {
 
-    use crate::module::serde::SerdeModule;
+    use crate::module::std::serde::SerdeModule;
     use crate::module::testing;
 
     #[test]

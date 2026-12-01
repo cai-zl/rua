@@ -90,7 +90,7 @@ impl LuaModule for ChanModule {
 
 #[cfg(test)]
 mod test {
-    use crate::module::chan::ChanModule;
+    use crate::module::std::chan::ChanModule;
     use crate::module::testing;
 
     #[tokio::test]

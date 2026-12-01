@@ -8,7 +8,7 @@ use sqlx::{Column, MySql, Row, TypeInfo};
 use tokio::sync::RwLock;
 
 use crate::module::LuaModule;
-use crate::module::db::{self, DbState, Driver};
+use crate::module::db::db::{self, DbState, Driver};
 
 pub struct MySqlModule;
 

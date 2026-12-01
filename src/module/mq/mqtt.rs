@@ -425,9 +425,11 @@ mod test {
 
     use std::time::Duration;
 
+    use crate::module::mq::mqtt::MqttModule;
+    #[cfg(feature = "rt")]
     use crate::module::LuaModule;
-    use crate::module::mqtt::MqttModule;
-    use crate::module::rt::RtModule;
+    #[cfg(feature = "rt")]
+    use crate::module::rt::rt::RtModule;
     use crate::module::testing;
 
     // 离线可跑: 仅覆盖未初始化/未连接的错误路径 (连真实 broker 需外部服务)
@@ -455,6 +457,7 @@ mod test {
     }
 
     // 离线可跑: 本地端口接受连接后立即关闭 (假 broker), 连接失败经 rt.on_error 上报且事件循环不退出
+    #[cfg(feature = "rt")]
     #[tokio::test]
     async fn reconnect_reports_error_test() {
         let lua = testing::lua_with::<MqttModule>();

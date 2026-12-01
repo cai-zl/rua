@@ -4,7 +4,7 @@ use mlua::prelude::*;
 use tokio::sync::RwLock;
 
 use crate::module::LuaModule;
-use crate::module::redis::{self, RedisState};
+use crate::module::cache::redis::{self, RedisState};
 
 pub enum Backend {
     Local(LuaTable),
@@ -237,8 +237,8 @@ impl LuaModule for CacheModule {
 mod test {
 
     use crate::module::LuaModule;
-    use crate::module::cache::CacheModule;
-    use crate::module::redis::RedisModule;
+    use crate::module::cache::cache::CacheModule;
+    use crate::module::cache::redis::RedisModule;
     use crate::module::testing;
 
     #[test]

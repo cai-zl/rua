@@ -302,7 +302,7 @@ impl LuaModule for RedisModule {
 mod test {
     use mlua::prelude::*;
 
-    use crate::module::redis::{RedisModule, decode, encode};
+    use crate::module::cache::redis::{RedisModule, decode, encode};
     use crate::module::testing;
 
     #[tokio::test]

@@ -3,13 +3,27 @@ name = "rua"
 version = "0.1.0"
 edition = "2024"
 
+# 目录 = feature: src/module/<目录> 下的模块依赖该目录 feature 上的第三方依赖
+[features]
+default = ["std", "rt"]
+std = ["dep:base64", "dep:colored", "dep:geo", "dep:hmac", "dep:md-5", "dep:percent-encoding", "dep:quick-xml", "dep:serde_yaml_ng", "dep:sha2", "dep:toml"]
+rt = ["dep:cron"]
+archive = ["dep:flate2", "dep:tar", "dep:zip"]
+net = ["dep:http-body-util", "dep:hyper", "dep:hyper-util", "dep:reqwest"]
+mq = ["dep:rumqttc"]
+cache = ["dep:redis"]
+db = ["mysql", "pgsql", "sqlite"]
+mysql = ["dep:rust_decimal", "dep:sqlx", "sqlx/chrono", "sqlx/mysql", "sqlx/rust_decimal", "sqlx/tls-rustls-ring-native-roots"]
+pgsql = ["dep:rust_decimal", "dep:sqlx", "sqlx/chrono", "sqlx/json", "sqlx/postgres", "sqlx/rust_decimal", "sqlx/tls-rustls-ring-native-roots", "sqlx/uuid"]
+sqlite = ["dep:sqlx", "sqlx/sqlite"]
+
 [dependencies]
 anyhow = { version = "1" }
-base64 = { version = "0.22" }
+base64 = { version = "0.22", optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1" }
 tokio = { version = "1", features = ["full"] }
-rumqttc = { version = "0.25" }
+rumqttc = { version = "0.25", optional = true }
 uuid = { version = "1.18", features = ["v4"] }
 mlua = { version = "0.11", features = [
     "lua54",
@@ -19,43 +33,33 @@ mlua = { version = "0.11", features = [
     "send",
     "anyhow",
 ] }
-geo = { version = "0.30" }
-quick-xml = { version = "0.39", features = ["serialize"] }
-flate2 = { version = "1", features = ["zlib-rs"] }
-tar = { version = "0.4" }
-zip = { version = "7.2" }
+geo = { version = "0.30", optional = true }
+quick-xml = { version = "0.39", features = ["serialize"], optional = true }
+flate2 = { version = "1", features = ["zlib-rs"], optional = true }
+tar = { version = "0.4", optional = true }
+zip = { version = "7.2", optional = true }
 reqwest = { version = "0.13", features = [
     "form",
     "json",
     "multipart",
     "query",
     "stream",
-] }
-colored = { version = "3" }
-sqlx = { version = "0.8", features = [
-    "runtime-tokio",
-    "tls-rustls-ring-native-roots",
-    "mysql",
-    "postgres",
-    "sqlite",
-    "chrono",
-    "rust_decimal",
-    "json",
-    "uuid",
-] }
+], optional = true }
+colored = { version = "3", optional = true }
+sqlx = { version = "0.8", features = ["runtime-tokio"], optional = true }
 chrono = { version = "0.4.44" }
-rust_decimal = { version = "1.26", default-features = false, features = ["std"] }
-sha2 = "0.10"
-hmac = "0.12"
-md-5 = "0.10"
-percent-encoding = "2"
-hyper = { version = "1", features = ["server"] }
-hyper-util = { version = "0.1", features = ["server", "http1", "tokio"] }
-http-body-util = "0.1"
-cron = "0.17"
-toml = "1"
-serde_yaml_ng = "0.10"
-redis = { version = "1.8.3", features = ["tokio-comp", "connection-manager"] }
+rust_decimal = { version = "1.26", default-features = false, features = ["std"], optional = true }
+sha2 = { version = "0.10", optional = true }
+hmac = { version = "0.12", optional = true }
+md-5 = { version = "0.10", optional = true }
+percent-encoding = { version = "2", optional = true }
+hyper = { version = "1", features = ["server"], optional = true }
+hyper-util = { version = "0.1", features = ["server", "http1", "tokio"], optional = true }
+http-body-util = { version = "0.1", optional = true }
+cron = { version = "0.17", optional = true }
+toml = { version = "1", optional = true }
+serde_yaml_ng = { version = "0.10", optional = true }
+redis = { version = "1.8.3", features = ["tokio-comp", "connection-manager"], optional = true }
 
 [profile.release]
 strip = true

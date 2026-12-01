@@ -40,11 +40,10 @@ impl StrModule {
     }
 
     fn url_encode(_: &Lua, s: String) -> mlua::Result<String> {
-        Ok(percent_encoding::utf8_percent_encode(
-            &s,
-            &percent_encoding::NON_ALPHANUMERIC,
+        Ok(
+            percent_encoding::utf8_percent_encode(&s, &percent_encoding::NON_ALPHANUMERIC)
+                .to_string(),
         )
-        .to_string())
     }
 
     fn url_decode(_: &Lua, s: String) -> mlua::Result<String> {
@@ -77,7 +76,7 @@ impl LuaModule for StrModule {
 #[cfg(test)]
 mod test {
 
-    use crate::module::str::StrModule;
+    use crate::module::std::str::StrModule;
     use crate::module::testing;
 
     #[test]

@@ -273,7 +273,7 @@ mod test {
     use std::io::Write as _;
     use std::path::PathBuf;
 
-    use crate::module::archive::ArchiveModule;
+    use crate::module::archive::archive::ArchiveModule;
     use crate::module::testing;
 
     fn temp_path(name: &str) -> PathBuf {

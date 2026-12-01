@@ -3,8 +3,9 @@ use mlua::prelude::Lua;
 /// Lua模块统一 trait。
 ///
 /// 新增模块步骤:
-/// 1. 在 src/module/ 下新建文件并实现本 trait
-/// 2. 在本文件添加 `mod` 声明, 并把类型加入下方 [BUILTIN] 表
+/// 1. 在 src/module/<目录>/ 下新建文件并实现本 trait (目录 = 一个 Cargo feature)
+/// 2. 该模块的第三方依赖在 Cargo.toml [features] 里挂到目录 feature 上
+/// 3. 在本文件加带 #[cfg(feature)] 的 use, 把类型加入下方 [BUILTIN] 表 (同样带 cfg), 名字加入 [ALL]
 pub trait LuaModule {
     /// 注册到 Lua 的 require 名称 (用于错误信息)
     const NAME: &'static str;
@@ -13,60 +14,98 @@ pub trait LuaModule {
     fn registry(lua: &'static Lua) -> anyhow::Result<()>;
 }
 
-mod archive;
-mod cache;
-mod chan;
-mod cmd;
-mod db;
-mod ext;
-mod file;
-mod geo;
-mod http;
-mod list;
-mod log;
-mod mqtt;
-mod mysql;
-mod pgsql;
 pub(crate) mod project;
-mod redis;
-mod rt;
-mod serde;
-mod sqlite;
-mod str;
-mod task;
-mod util;
+#[cfg(feature = "archive")]
+pub(crate) mod archive;
+#[cfg(feature = "cache")]
+pub(crate) mod cache;
+#[cfg(any(feature = "mysql", feature = "pgsql", feature = "sqlite"))]
+pub(crate) mod db;
+#[cfg(feature = "mq")]
+pub(crate) mod mq;
+#[cfg(feature = "net")]
+pub(crate) mod net;
+#[cfg(feature = "rt")]
+pub(crate) mod rt;
+#[cfg(feature = "std")]
+pub(crate) mod std;
 
-use self::{
-    archive::ArchiveModule, cache::CacheModule, chan::ChanModule, cmd::CmdModule, db::DbModule,
-    ext::ExtModule, file::FileModule, geo::GeoModule, http::HttpModule, list::ListModule,
-    log::LogModule, mqtt::MqttModule, mysql::MySqlModule, pgsql::PgSqlModule,
-    project::ProjectModule, redis::RedisModule, rt::RtModule, serde::SerdeModule,
-    sqlite::SqliteModule, str::StrModule, task::TaskModule, util::UtilModule,
+use self::project::ProjectModule;
+#[cfg(feature = "archive")]
+use self::archive::archive::ArchiveModule;
+#[cfg(feature = "cache")]
+use self::cache::{cache::CacheModule, redis::RedisModule};
+#[cfg(any(feature = "mysql", feature = "pgsql", feature = "sqlite"))]
+use self::db::db::DbModule;
+#[cfg(feature = "mysql")]
+use self::db::mysql::MySqlModule;
+#[cfg(feature = "pgsql")]
+use self::db::pgsql::PgSqlModule;
+#[cfg(feature = "sqlite")]
+use self::db::sqlite::SqliteModule;
+#[cfg(feature = "mq")]
+use self::mq::mqtt::MqttModule;
+#[cfg(feature = "net")]
+use self::net::http::HttpModule;
+#[cfg(feature = "rt")]
+use self::rt::{ext::ExtModule, rt::RtModule, task::TaskModule};
+#[cfg(feature = "std")]
+use self::std::{
+    chan::ChanModule, cmd::CmdModule, file::FileModule, geo::GeoModule, list::ListModule,
+    log::LogModule, serde::SerdeModule, str::StrModule, util::UtilModule,
 };
 
-/// 内置模块表 (唯一来源): rua lua 全量注册, 项目模式按 project.dep 声明按名注册
+/// 全部内置模块名 (与 feature 无关, 字母序); contract test 据此区分"未编译进本次构建"与"不存在"
+#[cfg(test)]
+pub(crate) const ALL: &[&str] = &[
+    "archive", "cache", "chan", "cmd", "db", "ext", "file", "geo", "http", "list", "log", "mqtt",
+    "mysql", "pgsql", "project", "redis", "rt", "serde", "sqlite", "str", "task", "util",
+];
+
+/// 内置模块表 (唯一来源): rua lua 按此全量注册, 项目模式按 project.dep 声明按名注册; 未启用的 feature 不在表里
 pub(crate) const BUILTIN: &[(&str, fn(&'static Lua) -> anyhow::Result<()>)] = &[
+    #[cfg(feature = "cache")]
     (CacheModule::NAME, CacheModule::registry),
+    #[cfg(feature = "mq")]
     (MqttModule::NAME, MqttModule::registry),
+    #[cfg(feature = "mysql")]
     (MySqlModule::NAME, MySqlModule::registry),
+    #[cfg(any(feature = "mysql", feature = "pgsql", feature = "sqlite"))]
     (DbModule::NAME, DbModule::registry),
+    #[cfg(feature = "pgsql")]
     (PgSqlModule::NAME, PgSqlModule::registry),
+    #[cfg(feature = "sqlite")]
     (SqliteModule::NAME, SqliteModule::registry),
+    #[cfg(feature = "cache")]
     (RedisModule::NAME, RedisModule::registry),
+    #[cfg(feature = "std")]
     (SerdeModule::NAME, SerdeModule::registry),
+    #[cfg(feature = "std")]
     (UtilModule::NAME, UtilModule::registry),
+    #[cfg(feature = "std")]
     (LogModule::NAME, LogModule::registry),
+    #[cfg(feature = "rt")]
     (TaskModule::NAME, TaskModule::registry),
+    #[cfg(feature = "std")]
     (ListModule::NAME, ListModule::registry),
+    #[cfg(feature = "rt")]
     (RtModule::NAME, RtModule::registry),
+    #[cfg(feature = "rt")]
     (ExtModule::NAME, ExtModule::registry),
+    #[cfg(feature = "std")]
     (StrModule::NAME, StrModule::registry),
+    #[cfg(feature = "std")]
     (CmdModule::NAME, CmdModule::registry),
+    #[cfg(feature = "std")]
     (GeoModule::NAME, GeoModule::registry),
+    #[cfg(feature = "std")]
     (FileModule::NAME, FileModule::registry),
+    #[cfg(feature = "archive")]
     (ArchiveModule::NAME, ArchiveModule::registry),
+    #[cfg(feature = "net")]
     (HttpModule::NAME, HttpModule::registry),
     (ProjectModule::NAME, ProjectModule::registry),
+    #[cfg(feature = "std")]
     (ChanModule::NAME, ChanModule::registry),
 ];
 
@@ -93,5 +132,30 @@ pub(crate) mod testing {
         let lua: &'static Lua = Box::leak(Box::new(Lua::new()));
         T::registry(lua).expect("module registry failed");
         lua
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::{ALL, BUILTIN};
+
+    /// ALL 必须覆盖 BUILTIN (任何 feature 组合下都成立); 全量 feature 下两者必须一致, 防止 ALL 残留已删模块名
+    #[test]
+    fn all_names_cover_builtin() {
+        for (name, _) in BUILTIN {
+            assert!(ALL.contains(name), "`{name}` missing from ALL");
+        }
+        #[cfg(all(
+            feature = "archive",
+            feature = "cache",
+            feature = "mq",
+            feature = "net",
+            feature = "rt",
+            feature = "std",
+            feature = "mysql",
+            feature = "pgsql",
+            feature = "sqlite"
+        ))]
+        assert_eq!(ALL.len(), BUILTIN.len(), "ALL has stale names");
     }
 }

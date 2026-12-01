@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use mlua::prelude::*;
 
 use crate::module::LuaModule;
-use crate::module::rt::check_file_path;
+use crate::module::rt::rt::check_file_path;
 
 /// 已注册的 ext 模块 (名称, 源文件路径); 表注册的模块路径为 None, 不能 reload
 type Registry = Arc<Mutex<Vec<(String, Option<String>)>>>;
@@ -139,7 +139,7 @@ impl LuaModule for ExtModule {
 
 #[cfg(test)]
 mod ext_test {
-    use crate::module::ext::ExtModule;
+    use crate::module::rt::ext::ExtModule;
     use crate::module::testing;
 
     #[test]

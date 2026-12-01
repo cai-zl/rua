@@ -8,7 +8,7 @@ use sqlx::{Column, Postgres, Row, TypeInfo};
 use tokio::sync::RwLock;
 
 use crate::module::LuaModule;
-use crate::module::db::{self, DbState, Driver};
+use crate::module::db::db::{self, DbState, Driver};
 
 pub struct PgSqlModule;
 
@@ -292,7 +292,7 @@ mod test {
     use sqlx::Postgres;
 
     use super::translate_placeholders;
-    use crate::module::db::Driver;
+    use crate::module::db::db::Driver;
 
     #[test]
     fn translate_placeholders_test() {

@@ -8,8 +8,11 @@
 # 构建依赖 vendored Lua 5.4, 首次编译会从 C 源码编译 Lua, 较慢
 cargo build
 
-# 运行脚本: rua lua, 所有内置模块可用
+# 运行脚本: rua lua, default feature (std + rt) 下的内置模块可用
 cargo run -- lua examples/cache.lua
+
+# 全量构建用 --all-features; 也可按目录裁剪: --features db,mq / archive / net / cache ...
+cargo run --all-features -- lua examples/archive.lua
 ```
 
 项目模式（cargo/xmake 风格）：清单为项目根的 `rua.lua`，`project.dep` 声明依赖的内置模块（按需加载），`project.task` 声明任务。
@@ -25,30 +28,32 @@ rua run             # 执行任务（无任务名执行 default）；rua ls 列�
 
 脚本中通过 `require` 使用。`rua lua` 在启动时全量注册；项目模式下按 `rua.lua` 里的 `project.dep` 声明在首次 `require` 时注册：
 
-| 模块 | 说明 |
-|---|---|
-| `cache` | 进程内 KV 缓存：get / set / del / has / keys / len / clear；set 支持可选 TTL（过期惰性删除）。**推荐优先使用**；需要跨进程共享/持久化时 `cache.use(redis)` 切到 redis，调用点不改 |
-| `task` | 任务调度：once 用 `run`，loop / delay / cron 用 `start`，支持参数、`repeat_run`、`:stop()` 取消、可选 handler 超时；cron 任务支持表达式（5/6 段，按本地时间）；间隔从上次运行结束起算，handler 慢于间隔也不会背靠背连发 |
-| `rt` | 定时执行 `schedule`（返回句柄 `:stop()`，可选超时）、单次执行脚本/函数 `execute`、加载脚本为函数、后台错误钩子 `on_error`、等待 Ctrl+C（`wait_ctrl_c`）、并发执行 `spawn`（后台执行函数，句柄 `:wait` / `:stop`）、退出前钩子 `on_shutdown`、优雅退出 `exit`（可带退出码） |
-| `cmd` | 外部进程：`exec`（等待并捕获输出）、`run`（等待并实时透传输出）、`output`（返回 code / stdout / stderr，非零不报错）、`spawn`（后台执行，返回句柄 `pid / wait / kill / exit_code`）；`cmd.new(prog)` 构造器：`arg / args / cwd / env` + `exec / run / spawn / output` |
-| `file` | 文本与二进制读写（`read_bytes` / `write_bytes`）、元信息 `metadata`、读写删、目录操作 |
-| `archive` | tar.gz / zip 读取解包：`read_tar_gz` / `read_zip`，单文件提取与整体解压 |
-| `http` | GET（query 参数）/ POST(json/form) / multipart 表单 / 通用 request（自定义 method、query、headers、body）/ 流式下载；响应 `text`（UTF-8）与 `bytes`（二进制安全）；`serve` 内嵌 HTTP 服务器（接收 webhook） |
-| `mqtt` | rumqttc 客户端：init（可选 QoS / TLS）/ connect / publish（qos / retain 选项）/ subscribe / unsubscribe / close，消息回调分发，断线自动重连（重连后按当前订阅集重新订阅） |
-| `mysql` | sqlx 连接池：query / execute / insert（返回 last_insert_id）/ transaction，支持 `?` 参数绑定，防 SQL 注入 |
-| `db` | 与具体数据库无关的入口：`db.use(require("mysql" / "sqlite" / "pgsql"))` 绑定一个已连接的后端，之后 db.query / execute / insert / transaction 与后端同名同参（绑定后永不回退，后端 close 后 db.* 直接报错） |
-| `sqlite` | sqlx 连接池：与 mysql 同名同参（insert 返回 last_insert_rowid），URL 形如 `sqlite://路径`（`?mode=rwc` 创建）或 `sqlite::memory:`，无需服务 |
-| `pgsql` | sqlx 连接池：与 mysql 同名同参，`?` 占位符内部转 `$1..$n`（字符串参数进 jsonb 等列要显式 `?::jsonb`）；insert 返回 nil，要主键用 `query("insert ... returning id")` |
-| `redis` | redis 客户端：与 `cache` 同名同参的 get / set / del / has / keys / len / clear（值为 JSON 编码，table 也可存），connect(url, prefix?) / close，断线自动重连；可单独使用，也可作为 `cache` 的后端（`cache.use(redis)`，需已连接；未连接/断线时报错，不回退本地） |
-| `geo` | 地理计算：geodesic 距离、方位角、目的地坐标 |
-| `log` | 带本地时间戳的彩色日志：trace / debug / info / warn / error，任意个数、类型参数（table 输出 JSON）；`set_level` / `get_level` 级别过滤；`set_file` 同时追加到文件；`set_time_format` 时间格式（默认 `yyyy-MM-dd HH:mm:ss`）；`log.new(name)` 带前缀、可独立设级别的 logger |
-| `serde` | table ↔ JSON / XML / TOML / YAML（XML：`@key` 属性、`#text` 文本、数组为重复元素）：to_json / from_json / to_xml / from_xml / to_toml / from_toml / to_yaml / from_yaml；`null` 为 JSON null 标记值（不等于 nil） |
-| `str` | split / trim 系列 / starts_with / ends_with / replace（纯文本替换）/ url_encode / url_decode |
-| `list` | Lua 列表（1 基索引）：push / pop / get / set / insert / remove / clear / to_table |
-| `util` | sleep / uuid / `timestamp_ms` / `now` 本地时间 / `format_time` / `parse_time`（时间格式化与解析）/ md5 / sha256 / hmac_sha256 / 环境变量 get_env / set_env / base64 编解码 / cwd |
-| `ext` | Lua 侧注册自定义模块：`ext.register(name, tbl)`；`ext.load(name, path)` / `ext.reload(name)` 从文件加载（文件 return table）；`ext.list / has / unregister`；内置名与重复注册报错 |
-| `project` | 项目清单：`project.dep(name)` 声明依赖、`project.task(name, fn, desc?)` 声明任务（配合 `rua new / add / run / ls`） |
-| `chan` | 有界队列：`chan.new(capacity?)`，`:send` / `:recv` / `:close`（跨 handler 的生产者/消费者） |
+| 模块 | feature | 说明 |
+|---|---|---|
+| `cache` | `cache` | 进程内 KV 缓存：get / set / del / has / keys / len / clear；set 支持可选 TTL（过期惰性删除）。**推荐优先使用**；需要跨进程共享/持久化时 `cache.use(redis)` 切到 redis，调用点不改 |
+| `task` | `rt` | 任务调度：once 用 `run`，loop / delay / cron 用 `start`，支持参数、`repeat_run`、`:stop()` 取消、可选 handler 超时；cron 任务支持表达式（5/6 段，按本地时间）；间隔从上次运行结束起算，handler 慢于间隔也不会背靠背连发 |
+| `rt` | `rt` | 定时执行 `schedule`（返回句柄 `:stop()`，可选超时）、单次执行脚本/函数 `execute`、加载脚本为函数、后台错误钩子 `on_error`、等待 Ctrl+C（`wait_ctrl_c`）、并发执行 `spawn`（后台执行函数，句柄 `:wait` / `:stop`）、退出前钩子 `on_shutdown`、优雅退出 `exit`（可带退出码） |
+| `cmd` | `std` | 外部进程：`exec`（等待并捕获输出）、`run`（等待并实时透传输出）、`output`（返回 code / stdout / stderr，非零不报错）、`spawn`（后台执行，返回句柄 `pid / wait / kill / exit_code`）；`cmd.new(prog)` 构造器：`arg / args / cwd / env` + `exec / run / spawn / output` |
+| `file` | `std` | 文本与二进制读写（`read_bytes` / `write_bytes`）、元信息 `metadata`、读写删、目录操作 |
+| `archive` | `archive` | tar.gz / zip 读取解包：`read_tar_gz` / `read_zip`，单文件提取与整体解压 |
+| `http` | `net` | GET（query 参数）/ POST(json/form) / multipart 表单 / 通用 request（自定义 method、query、headers、body）/ 流式下载；响应 `text`（UTF-8）与 `bytes`（二进制安全）；`serve` 内嵌 HTTP 服务器（接收 webhook） |
+| `mqtt` | `mq` | rumqttc 客户端：init（可选 QoS / TLS）/ connect / publish（qos / retain 选项）/ subscribe / unsubscribe / close，消息回调分发，断线自动重连（重连后按当前订阅集重新订阅） |
+| `mysql` | `db` | sqlx 连接池：query / execute / insert（返回 last_insert_id）/ transaction，支持 `?` 参数绑定，防 SQL 注入 |
+| `db` | `db` | 与具体数据库无关的入口：`db.use(require("mysql" / "sqlite" / "pgsql"))` 绑定一个已连接的后端，之后 db.query / execute / insert / transaction 与后端同名同参（绑定后永不回退，后端 close 后 db.* 直接报错） |
+| `sqlite` | `db` | sqlx 连接池：与 mysql 同名同参（insert 返回 last_insert_rowid），URL 形如 `sqlite://路径`（`?mode=rwc` 创建）或 `sqlite::memory:`，无需服务 |
+| `pgsql` | `db` | sqlx 连接池：与 mysql 同名同参，`?` 占位符内部转 `$1..$n`（字符串参数进 jsonb 等列要显式 `?::jsonb`）；insert 返回 nil，要主键用 `query("insert ... returning id")` |
+| `redis` | `cache` | redis 客户端：与 `cache` 同名同参的 get / set / del / has / keys / len / clear（值为 JSON 编码，table 也可存），connect(url, prefix?) / close，断线自动重连；可单独使用，也可作为 `cache` 的后端（`cache.use(redis)`，需已连接；未连接/断线时报错，不回退本地） |
+| `geo` | `std` | 地理计算：geodesic 距离、方位角、目的地坐标 |
+| `log` | `std` | 带本地时间戳的彩色日志：trace / debug / info / warn / error，任意个数、类型参数（table 输出 JSON）；`set_level` / `get_level` 级别过滤；`set_file` 同时追加到文件；`set_time_format` 时间格式（默认 `yyyy-MM-dd HH:mm:ss`）；`log.new(name)` 带前缀、可独立设级别的 logger |
+| `serde` | `std` | table ↔ JSON / XML / TOML / YAML（XML：`@key` 属性、`#text` 文本、数组为重复元素）：to_json / from_json / to_xml / from_xml / to_toml / from_toml / to_yaml / from_yaml；`null` 为 JSON null 标记值（不等于 nil） |
+| `str` | `std` | split / trim 系列 / starts_with / ends_with / replace（纯文本替换）/ url_encode / url_decode |
+| `list` | `std` | Lua 列表（1 基索引）：push / pop / get / set / insert / remove / clear / to_table |
+| `util` | `std` | sleep / uuid / `timestamp_ms` / `now` 本地时间 / `format_time` / `parse_time`（时间格式化与解析）/ md5 / sha256 / hmac_sha256 / 环境变量 get_env / set_env / base64 编解码 / cwd |
+| `ext` | `rt` | Lua 侧注册自定义模块：`ext.register(name, tbl)`；`ext.load(name, path)` / `ext.reload(name)` 从文件加载（文件 return table）；`ext.list / has / unregister`；内置名与重复注册报错 |
+| `project` | 始终 | 项目清单：`project.dep(name)` 声明依赖、`project.task(name, fn, desc?)` 声明任务（配合 `rua new / add / run / ls`） |
+| `chan` | `std` | 有界队列：`chan.new(capacity?)`，`:send` / `:recv` / `:close`（跨 handler 的生产者/消费者） |
+
+> feature 即 `src/module/` 下的目录：`std`（默认）、`rt`（默认）、`archive`、`net`、`mq`、`cache`；`db` 是 mysql + pgsql + sqlite 的 umbrella，三个驱动也可各自单独开（`--features sqlite`）。default = `std` + `rt`，全量用 `--all-features`。
 
 各模块完整用法见 [`examples/`](examples/)，每个模块一个可执行示例：
 
@@ -88,7 +93,7 @@ end
 
 ## 新增模块
 
-1. 在 `src/module/` 下新建文件，实现 `LuaModule` trait：
+1. 在 `src/module/<目录>/` 下新建文件，实现 `LuaModule` trait（目录 = 一个 Cargo feature：`std` / `rt` / `archive` / `net` / `mq` / `db` / `cache`）：
 
 ```rust
 impl LuaModule for MyModule {
@@ -100,9 +105,9 @@ impl LuaModule for MyModule {
 }
 ```
 
-2. 在 `src/module/mod.rs` 添加 `mod` 声明，并把类型加入 `BUILTIN` 表。
-
-3. 在 `examples/` 添加用法示例。
+2. 该模块的第三方依赖在 `Cargo.toml` 标记 `optional = true`，并挂到目录 feature 上（`xxx = ["dep:yyy", ...]`）。
+3. 在 `src/module/mod.rs` 添加带 `#[cfg(feature = "...")]` 的 `use`，类型加入 `BUILTIN` 表（同样带 cfg），名字加入 `ALL`。
+4. 在 `examples/` 添加用法示例。
 
 ### 设计规范（强制）
 
@@ -114,9 +119,10 @@ impl LuaModule for MyModule {
 ## 开发
 
 ```bash
-cargo check    # 类型检查
-cargo test     # 单元测试 (内联在各模块文件, 无需外部服务)
-cargo clippy   # lint
+cargo check                # 类型检查 (default = std + rt)
+cargo test                 # 单元测试 (内联在各模块文件, 无需外部服务)
+cargo test --all-features  # 全量 feature 下的测试
+cargo clippy               # lint
 ```
 
 提交信息使用 Conventional Commits，描述用中文，如 `feat(sql): 添加mysql支持`。

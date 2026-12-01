@@ -7,7 +7,7 @@ use mlua::prelude::*;
 
 use crate::core::state::RuntimeState;
 use crate::module::LuaModule;
-use crate::module::task::TaskModule;
+use crate::module::rt::task::TaskModule;
 
 pub struct RtModule;
 
@@ -209,7 +209,7 @@ impl LuaModule for RtModule {
 
 #[cfg(test)]
 mod test {
-    use crate::module::rt::RtModule;
+    use crate::module::rt::rt::RtModule;
     use crate::module::testing;
 
     // 离线可跑: 非法 chunk / 非法间隔 / 不存在的脚本都返回 Lua 错误, 不静默忽略
