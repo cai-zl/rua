@@ -218,6 +218,7 @@ local tar = require("tar")
 local a = tar.read_gz(p)   -- or require("zip").read(p)
 a:len() a:files()                  -- len = entry count
 a:read_string(name) a:save(name, dest_path) a:extract(dir)
+                                       -- zip: store/deflate/bzip2/zstd/lzma; ppmd/xz/deflate64/AES entries raise
 
 local http = require("http")
 http.get(url, query?)                        -- query: flat table -> URL-encoded query string

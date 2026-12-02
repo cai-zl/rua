@@ -402,6 +402,8 @@ impl LuaModule for MqttModule {
     const NAME: &'static str = "mqtt";
 
     fn registry(lua: &'static Lua) -> anyhow::Result<()> {
+        // rumqttc 以 use-rustls-no-provider 编译 (去掉默认 aws-lc, 与 sqlx 统一到 ring): 进程级 provider 只能装一次, 已装时的 Err 忽略
+        let _ = rustls::crypto::ring::default_provider().install_default();
         let module = Arc::new(MqttModule::new());
         // 状态放进 app_data: mq.use(mqtt) 拿到同一份, mqtt.connect/close 对 mq 立即生效
         lua.set_app_data(module.inner.clone());
