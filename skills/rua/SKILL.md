@@ -232,6 +232,10 @@ r:get("/users/{id}", function(req) return "user " .. req.params.id end)  -- {*re
 r:post("/users", function(req)
     return { status = 201, headers = { ["content-type"] = "application/json" }, body = "..." }
 end)
+r:use(function(req, next)               -- middleware (onion, registration order); router routes only; mechanism only
+    local res = next(req)               -- -> { status, headers, body } (string handler -> 200 text/plain, nil -> 404)
+    res.headers = res.headers or {}; res.headers["x-request-id"] = id; return res   -- mutate req/res; return own table to short-circuit
+end)
 local srv = http.serve("127.0.0.1:8080", r, { static_dir = "dist", spa = true })
 srv:addr() srv:close()
 -- req = { method, path, headers = { lowercase = value }, body,
@@ -447,7 +451,11 @@ require("<name>")                        -- once `ext` is registered, auto-loads
   long as the script (`rt.wait_ctrl_c()`); route paths use `{id}` (one
   segment) / `{*rest}` (tail, last segment only), path syntax and route
   conflicts raise at registration; a miss or a handler returning nil gives
-  404, a registered path with the wrong method gives 405.
+  404, a registered path with the wrong method gives 405. `r:use` middleware
+  wraps router routes only (not static files, SPA fallback, 404/405 or the
+  old catch-all form); a middleware must return the table from next(req) or
+  its own response — returning nil gives 404; a handler error raises out of
+  next(req) (wrap in pcall to recover), else 500.
 - **tcp/udp**: `tcp.listen` / `udp.bind` bind the address you pass — keep
   127.0.0.1 unless it must be reachable. Reads raise on `timeout_ms` (wrap in
   `pcall`) and `conn:read_line` drops a partial line received before a

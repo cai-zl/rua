@@ -43,6 +43,25 @@ local r = http.router()
 r:get("/api/hello/{name}", function(req) return "hello " .. req.params.name end) -- {*rest} 匹配多段尾部
 r:post("/api/echo", function(req) return { status = 201, body = req.body } end)
 r:put("/api/put", function(req) return "put ok" end) -- 同样支持 patch/delete/head/all
+-- 中间件 (只提供机制): 洋葱模型 fn(req, next), 注册顺序执行; next(req) 返回统一响应表 { status, headers, body }
+-- 可改 req 传给 handler (req.user = ...), 改 res 后返回, 或直接返回自己的响应表短路 (如认证返回 401)
+r:use(function(req, next)
+    local res = next(req)
+    res.headers = res.headers or {}
+    res.headers["x-powered-by"] = "rua"
+    return res
+end)
+-- 认证中间件示例: /api/login 放行, 其余路径校验 Authorization 头;
+-- 通过则把用户信息挂到 req 上传给 handler, 失败直接返回 401 短路 (内层中间件与 handler 都不执行)
+r:use(function(req, next)
+    if req.path == "/api/login" then return next(req) end
+    if req.headers["authorization"] ~= "Bearer my-token" then
+        return { status = 401, body = "unauthorized" }
+    end
+    req.user = { name = "tom" }
+    return next(req)
+end)
+r:get("/api/me", function(req) return "hello " .. req.user.name end) -- handler 拿到认证中间件写入的 req.user
 local srv = http.serve("127.0.0.1:8080", r, { static_dir = "./examples" }) -- 未命中路由时回退静态文件/SPA index.html (spa = false 关闭 SPA 回落)
 print(srv:addr())
 -- 旧写法 (单个 catch-all handler) 仍可用:

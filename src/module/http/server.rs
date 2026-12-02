@@ -1,6 +1,8 @@
 //! HTTP 服务端: http.router (按方法+路径注册) + http.serve (axum) + 静态文件/SPA 托管
 use std::{
     collections::{HashMap, HashSet},
+    future::Future,
+    pin::Pin,
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -30,11 +32,16 @@ const GRACEFUL_SHUTDOWN: Duration = Duration::from_secs(5);
 #[derive(Clone)]
 pub struct HttpRouterUserData {
     routes: Vec<(Option<MethodFilter>, String, LuaFunction)>,
+    /// r:use 注册的中间件链, 注册顺序 = 执行顺序, serve 时随 routes 一起克隆
+    middlewares: Vec<LuaFunction>,
 }
 
 impl HttpRouterUserData {
     pub fn new() -> Self {
-        Self { routes: vec![] }
+        Self {
+            routes: vec![],
+            middlewares: vec![],
+        }
     }
 
     /// 校验路径语法并检查冲突后再登记 (axum 的 route 对非法/冲突路径直接 panic,
@@ -133,6 +140,11 @@ impl LuaUserData for HttpRouterUserData {
                 },
             );
         }
+        // 中间件: 洋葱模型 fn(req, next), 非函数参数由 mlua 转换报错
+        methods.add_method_mut("use", |_lua, this, (mw,): (LuaFunction,)| {
+            this.middlewares.push(mw);
+            Ok(())
+        });
     }
 }
 
@@ -158,6 +170,7 @@ impl LuaUserData for HttpServer {
 struct RouteCtx {
     lua: Lua,
     handler: LuaFunction,
+    middlewares: Vec<LuaFunction>,
 }
 
 /// 无 handler 时的回落状态 (SPA 的 index 内容)
@@ -170,6 +183,7 @@ impl HttpModule {
     /// opts: { static_dir = "dist", spa = true (未命中且路径末段无 "." 时回 index.html) }。
     /// 旧写法 handler_fn 为 catch-all: 无 static_dir 时全部路径进 handler, 有则非文件路径进 handler。
     /// 未命中依次回退: 路由精确匹配 -> 静态文件 -> SPA index / catch-all -> 404; 方法不匹配 405。
+    /// 中间件 (r:use) 只包裹 router 已注册路由。
     /// 服务跑在后台任务里, 脚本结束时优雅停机 (在途请求最多等 5 s), srv:close() 立即中止
     async fn serve(
         lua: Lua,
@@ -177,10 +191,13 @@ impl HttpModule {
     ) -> LuaResult<HttpServer> {
         let mut routes = Vec::new();
         let mut catch_all = None;
+        let mut middlewares = Vec::new();
         let opts;
         match second {
             Some(LuaValue::UserData(ud)) => {
-                routes = ud.borrow::<HttpRouterUserData>()?.routes.clone();
+                let r = ud.borrow::<HttpRouterUserData>()?;
+                routes = r.routes.clone();
+                middlewares = r.middlewares.clone();
                 opts = third;
             }
             Some(LuaValue::Function(f)) => {
@@ -249,6 +266,7 @@ impl HttpModule {
                 method_router.with_state(Arc::new(RouteCtx {
                     lua: lua.clone(),
                     handler,
+                    middlewares: middlewares.clone(),
                 })),
             );
         }
@@ -259,6 +277,7 @@ impl HttpModule {
             Some(h) => any(lua_route_plain).with_state(Arc::new(RouteCtx {
                 lua: lua.clone(),
                 handler: h,
+                middlewares: vec![],
             })),
             None => any(spa_route).with_state(st.clone()),
         };
@@ -355,19 +374,11 @@ impl HttpModule {
             Ok(())
         })();
         let result = match build {
-            Ok(()) => ctx.handler.call_async::<LuaValue>((req_table,)).await,
+            Ok(()) => Self::dispatch(ctx, req_table, 0).await,
             Err(e) => Err(e),
         };
         match result {
-            Ok(LuaValue::String(s)) => {
-                let body = s.to_str().map(|v| v.to_string()).unwrap_or_default();
-                Self::response(
-                    200,
-                    &[("content-type", "text/plain; charset=utf-8")],
-                    body.as_bytes(),
-                )
-            }
-            Ok(LuaValue::Table(t)) => {
+            Ok(t) => {
                 let resp = (|| -> LuaResult<Response<Body>> {
                     let status: Option<u16> = t.get("status")?;
                     let headers: Option<LuaTable> = t.get("headers")?;
@@ -389,15 +400,54 @@ impl HttpModule {
                 })();
                 resp.unwrap_or_else(|_| Self::response(500, &[], b"invalid response table"))
             }
-            // handler 返回 nil -> 404
-            Ok(LuaValue::Nil) => Self::response(404, &[], b"not found"),
-            Ok(_) => Self::response(200, &[], b""),
             Err(e) => Self::response(
                 500,
                 &[("content-type", "text/plain; charset=utf-8")],
                 e.to_string().as_bytes(),
             ),
         }
+    }
+
+    /// 洋葱模型: 第 idx 个中间件拿到 next (执行第 idx+1 层, 链尾是 handler);
+    /// 每层返回值归一化为响应表, 中间件从 next 拿到的和自己要返回的形式一致。
+    /// 返回值手动装箱: 递归 async fn 的 Send 推导与闭包义务互相引用成环, dyn 声明截断
+    fn dispatch(
+        ctx: Arc<RouteCtx>,
+        req_table: LuaTable,
+        idx: usize,
+    ) -> Pin<Box<dyn Future<Output = LuaResult<LuaTable>> + Send>> {
+        Box::pin(async move {
+            let value = match ctx.middlewares.get(idx) {
+                Some(mw) => {
+                    let next = ctx.lua.create_async_function({
+                        let (ctx, req_table) = (ctx.clone(), req_table.clone());
+                        move |_lua, _: ()| Self::dispatch(ctx.clone(), req_table.clone(), idx + 1)
+                    })?;
+                    mw.call_async::<LuaValue>((req_table, next)).await?
+                }
+                None => ctx.handler.call_async::<LuaValue>((req_table,)).await?,
+            };
+            Self::normalize(&ctx.lua, value)
+        })
+    }
+
+    /// 返回值归一化为响应表: string -> 200 text/plain, nil -> 404, 其他非表值 -> 200 空体
+    fn normalize(lua: &Lua, value: LuaValue) -> LuaResult<LuaTable> {
+        let (status, content_type, body): (u16, Option<&str>, Option<LuaString>) = match value {
+            LuaValue::Table(t) => return Ok(t),
+            LuaValue::String(s) => (200, Some("text/plain; charset=utf-8"), Some(s)),
+            LuaValue::Nil => (404, None, Some(lua.create_string(b"not found")?)),
+            _ => (200, None, None),
+        };
+        let t = lua.create_table()?;
+        t.set("status", status)?;
+        if let Some(ct) = content_type {
+            let headers = lua.create_table()?;
+            headers.set("content-type", ct)?;
+            t.set("headers", headers)?;
+        }
+        t.set("body", body)?;
+        Ok(t)
     }
 
     fn response(status: u16, headers: &[(&str, &str)], body: &[u8]) -> Response<Body> {
@@ -518,6 +568,80 @@ mod test {
         RuntimeState::get(lua).shutdown().await;
         tokio::time::sleep(Duration::from_millis(100)).await;
         assert!(CLIENT.get(format!("{base}/x")).send().await.is_err());
+    }
+
+    #[tokio::test]
+    async fn serve_middleware_chain() {
+        let lua = testing::lua_with::<HttpModule>();
+        lua.load(
+            r#"
+        local http = require('http')
+        local r = http.router()
+        r:get('/ok', function(req) return 'hi ' .. req.trace end)
+        r:get('/err', function() error('boom') end)
+        r:get('/err2', function() error('boom') end)
+        r:get('/nil', function() return nil end)
+        r:get('/secret', function() secret_hit = true; return 's' end)
+        -- 注册顺序 = 执行顺序, 先注册的在外层
+        r:use(function(req, next)
+            if req.path == '/secret' then return { status = 401, body = 'no' } end -- 短路
+            req.trace = 'a'
+            local res = next(req) -- 统一响应表
+            assert(type(res) == 'table', 'next returns a response table')
+            res.headers = res.headers or {}
+            res.headers['x-trace'] = req.trace
+            return res
+        end)
+        r:use(function(req, next)
+            assert(req.trace == 'a', 'outer middleware ran first')
+            req.trace = req.trace .. 'b'
+            if req.path == '/err' then
+                local ok, res = pcall(next, req) -- handler 出错在 next 处抛出, 可 pcall
+                if not ok then return { status = 500, body = 'caught' } end
+                return res
+            end
+            return next(req)
+        end)
+        addr_global = http.serve('127.0.0.1:0', r):addr()
+        "#,
+        )
+        .exec_async()
+        .await
+        .unwrap();
+        let addr = lua.globals().get::<String>("addr_global").unwrap();
+        let base = format!("http://{addr}");
+        let get = |path: &str| CLIENT.get(format!("{base}{path}")).send();
+        // string 归一化为 200 text/plain, 外层先于内层执行, req 改动对 handler 可见, 外层改 headers 生效
+        let res = get("/ok").await.unwrap();
+        assert_eq!(res.status().as_u16(), 200);
+        assert_eq!(res.headers().get("x-trace").unwrap(), "ab");
+        assert_eq!(
+            res.headers().get("content-type").unwrap(),
+            "text/plain; charset=utf-8"
+        );
+        assert_eq!(res.text().await.unwrap(), "hi ab");
+        // handler 出错: pcall(next) 可捕获并替换响应
+        let res = get("/err").await.unwrap();
+        assert_eq!(res.status().as_u16(), 500);
+        assert_eq!(res.text().await.unwrap(), "caught");
+        // 不 pcall: 错误穿透整条链 -> 500
+        let res = get("/err2").await.unwrap();
+        assert_eq!(res.status().as_u16(), 500);
+        // nil -> 404 经链传回
+        let res = get("/nil").await.unwrap();
+        assert_eq!(res.status().as_u16(), 404);
+        assert_eq!(res.text().await.unwrap(), "not found");
+        // 外层短路: 内层与 handler 都不执行
+        let res = get("/secret").await.unwrap();
+        assert_eq!(res.status().as_u16(), 401);
+        assert_eq!(res.text().await.unwrap(), "no");
+        assert!(
+            lua.globals()
+                .get::<Option<bool>>("secret_hit")
+                .unwrap()
+                .is_none()
+        );
+        RuntimeState::get(lua).shutdown().await;
     }
 
     #[tokio::test]
@@ -690,6 +814,7 @@ mod test {
             function() r.get(r, 'users', fn) end,
             function() r.get(r, '/x/{{bad', fn) end,
             function() r.get(r, '/x/{{id}}/{{id}}', fn) end,
+            function() r.use(r, 'notfn') end,
         }}
         for i, f in ipairs(bad) do
             assert(not pcall(f), 'case ' .. i .. ' should fail')
