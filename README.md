@@ -15,7 +15,7 @@ cargo run -- lua examples/cache.lua
 cargo run --all-features -- lua examples/tar.lua
 ```
 
-项目模式（cargo/xmake 风格）：清单为项目根的 `rua.lua`，`project.dep` 声明依赖的内置模块（按需加载），`project.task` 声明任务。
+项目模式（cargo/xmake 风格）：清单为项目根的 `rua.lua`，`project.dep` 声明依赖的内置模块（按需加载），`project.task` 声明任务，`project.threads(n)` 设置调度器线程数。
 
 ```bash
 rua new demo        # 生成 demo/rua.lua + demo/main.lua + demo/src/app.lua；--full 生成完整目录（etc/config.toml / src / ext / tests / scripts）
@@ -100,6 +100,7 @@ end
 
 - **脚本参数与本地模块**：`rua lua <script> [args...]` 的参数写入全局 `arg`（`arg[0]` 为脚本路径，`arg[1..]` 为命令行参数）；`require` 优先按脚本目录查找，其次 cwd。脚本名（`rua run` 为任务名）之后的参数原样透传，含 `-` 开头的选项；紧随其后的第一个参数若是 `-h`/`--help` 会显示该子命令帮助，需透传时用 `--` 分隔（`rua lua s.lua -- --help`，`--` 本身不传给脚本）。
 - **并发模型**：单 Lua 虚拟机内协作式调度——mqtt 回调、定时任务、`schedule` 共享一个执行通道，一个 handler 里的长同步循环会阻塞其他 Lua 侧工作（Rust 侧 IO 不受影响）。`task.new` 第 4 参数、`rt.schedule` 第 3 参数可设 handler 超时(ms)，超时中断本次执行。`rt.spawn(fn, args?)` 把函数放到后台并发执行，句柄 `:wait` 汇总返回值、`:stop` 中止；Lua 执行仍串行，只有 IO 并行。
+- **调度器线程**：tokio 运行时默认按逻辑核数创建 worker 线程（Lua 侧串行时它们基本空闲）。`project.threads(n)`（写在 `rua.lua` 任意位置）或裸脚本头部指令 `--@rua threads=n`（第一条代码行之前的注释行）可改：`0` = 逻辑核数（默认），`1` = 单线程调度器，`≥2` = n 个 worker；Lua 执行始终串行，`spawn_blocking` 类工作（archive）不受影响。
 - **后台错误**：默认打印到 stdout；`rt.on_error(function(source, err) ... end)` 可接管 task / schedule / spawn / mqtt / cmd 的后台失败。
 - **生命周期**：脚本结束（含报错）后自动执行 `rt.on_shutdown` Lua 钩子（注册倒序，此时 mqtt/mysql 仍可用），然后断开 mqtt、关闭 mysql 连接池并中止后台任务（`cmd.spawn` 尚未退出的子进程也会被终止）；`rt.wait_ctrl_c()` 等待退出信号（Unix 下 SIGTERM 同样结束等待）；主动退出用 `rt.exit(code)`，不要用 `os.exit`（会跳过清理）。
 - **信任边界**：rua 完全信任所运行的脚本——`file` / `cmd` / `http` / `mysql` 等模块无沙箱，请勿运行不可信脚本。
@@ -110,7 +111,7 @@ end
 
 | 路径 | 用途 | 命名规则 |
 |---|---|---|
-| `rua.lua` | 项目清单：`project.dep` / `project.task` | 固定文件名，位于项目根目录 |
+| `rua.lua` | 项目清单：`project.dep` / `project.task` / `project.threads` | 固定文件名，位于项目根目录；在调度器启动前同步执行，顶层只能调用同步 API |
 | `main.lua` | `default` 任务入口 | 固定文件名；`test` 任务入口固定为 `tests/run.lua`；其他任务的入口脚本放根目录，`<task>.lua`（任务名同样 snake_case） |
 | `etc/` | 配置文件，`config.load("etc/config.<ext>")` | 按用途命名，扩展名决定格式：`config.toml` / `redis.yaml` |
 | `src/` | 业务模块 | `<模块名>.lua`，可分子目录：`src/user/profile.lua` ↔ `require("src.user.profile")` |

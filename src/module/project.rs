@@ -12,11 +12,13 @@ struct Task {
     func: LuaFunction,
 }
 
-/// 项目状态: 存于 Lua app_data, 未安装则自动创建 (project.task / project.dep 与 run/ls 子命令共用)
+/// 项目状态: 存于 Lua app_data, 未安装则自动创建 (project.task / project.dep / project.threads 与 run/ls 子命令共用)
 #[derive(Default)]
 struct ProjectState {
     tasks: Vec<Task>,
     deps: Vec<String>,
+    /// 调度器线程数: 0 = 逻辑核数, 1 = 单线程调度器, >=2 = worker 数; 只在 main 建运行时前读取一次
+    threads: usize,
 }
 
 pub struct ProjectModule;
@@ -205,6 +207,11 @@ impl ProjectModule {
         Ok(true)
     }
 
+    /// rua.lua 中 project.threads 的最终值; 未调用为 0 (逻辑核数)
+    pub(crate) fn threads(lua: &Lua) -> usize {
+        Self::state(lua).lock().unwrap().threads
+    }
+
     /// 按定义顺序打印 name + desc
     pub(crate) fn list_tasks(lua: &Lua) {
         let state = Self::state(lua);
@@ -284,6 +291,14 @@ impl LuaModule for ProjectModule {
                 if !state.deps.contains(&name) {
                     state.deps.push(name);
                 }
+                Ok(())
+            })?,
+        )?;
+        api.set(
+            "threads",
+            lua.create_function(|lua, n: usize| {
+                let state = Self::state(lua);
+                state.lock().unwrap().threads = n;
                 Ok(())
             })?,
         )?;
@@ -498,6 +513,17 @@ mod test {
             "local project = require(\"project\")\nproject.dep(\"http\")\n"
         );
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn threads_default_override_and_reject_negative() {
+        let lua = testing::lua_with::<ProjectModule>();
+        assert_eq!(ProjectModule::threads(lua), 0);
+        lua.load("local p = require('project'); p.threads(1); p.threads(4)")
+            .exec()
+            .unwrap();
+        assert_eq!(ProjectModule::threads(lua), 4);
+        assert!(lua.load("require('project').threads(-1)").exec().is_err());
     }
 
     #[tokio::test]

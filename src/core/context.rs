@@ -29,28 +29,19 @@ impl Context {
         self.finish(self.run(script, args)).await
     }
 
-    /// 加载 rua.lua, 按定义顺序打印其中的任务
-    pub async fn list_tasks(&self, manifest: &Path) -> anyhow::Result<()> {
+    /// 打印 rua.lua 中已定义的任务 (清单须已由 load_project 加载)
+    pub async fn list_tasks(&self) -> anyhow::Result<()> {
         self.finish(async {
-            self.load_project(manifest).await?;
             ProjectModule::list_tasks(self.lua);
             Ok(())
         })
         .await
     }
 
-    /// 加载 rua.lua 并执行任务 (name 为 None 时执行 default)
-    pub async fn run_task(
-        &self,
-        manifest: &Path,
-        name: Option<&str>,
-        args: &[String],
-    ) -> anyhow::Result<()> {
-        self.finish(async {
-            self.load_project(manifest).await?;
-            ProjectModule::run_task(self.lua, name, args).await
-        })
-        .await
+    /// 执行已加载清单里的任务 (name 为 None 时执行 default); args 为任务名之后的参数
+    pub async fn run_task(&self, name: Option<&str>, args: &[String]) -> anyhow::Result<()> {
+        self.finish(async { ProjectModule::run_task(self.lua, name, args).await })
+            .await
     }
 
     async fn run(&self, script: &Path, args: &[String]) -> anyhow::Result<()> {
@@ -73,11 +64,12 @@ impl Context {
         Ok(())
     }
 
-    /// 项目模式: project 自身始终可用, 其余内置模块按清单里的声明在首次 require 时注册
-    async fn load_project(&self, manifest: &Path) -> anyhow::Result<()> {
+    /// 项目模式: project 自身始终可用, 其余内置模块按清单里的声明在首次 require 时注册。
+    /// 在调度器建立之前同步执行 (project.threads 要先于调度器生效), 因此清单顶层只能调用同步 API
+    pub fn load_project(&self, manifest: &Path) -> anyhow::Result<()> {
         ProjectModule::registry(self.lua)?;
         ProjectModule::install_lazy(self.lua)?;
-        self.lua.load(manifest).exec_async().await?;
+        self.lua.load(manifest).exec()?;
         Ok(())
     }
 

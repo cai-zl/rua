@@ -159,6 +159,7 @@ rua run                # project default task (cwd anywhere inside the project)
 local project = require("project")
 project.dep(name)                       -- declare a built-in dep (before require!)
 project.task(name, fn, desc?)           -- fn(args); `default` runs on bare `rua run`
+project.threads(n)                      -- scheduler worker threads: 0 = CPU count (default), 1 = single-thread, >=2 = n workers
 
 local cmd = require("cmd")
 cmd.exec(prog, ...args)                 -- wait, return trimmed stdout; nonzero exit raises
@@ -407,6 +408,7 @@ require("<name>")                        -- once `ext` is registered, auto-loads
 - **project mode**: `project.dep` must precede the matching `require` —
   the module registers at first require, not at startup. `rua run/ls/add`
   re-root the cwd at `rua.lua`; `rua lua` keeps the caller's cwd.
+  `rua.lua` runs synchronously before the scheduler starts (so `project.threads(n)` can size it) — async calls at manifest top level fail. Bare `rua lua` scripts take the same setting from a header line `--@rua threads=n` in the first comment block; everything else keeps the CPU-count default.
 - **mqtt**: payload is UTF-8 text — non-UTF-8 bytes become U+FFFD. `init`
   must run before `connect`. The event loop auto-reconnects every 2s:
   connection failures go to `rt.on_error` (source "mqtt") and `publish`
