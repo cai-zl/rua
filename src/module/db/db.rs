@@ -1,7 +1,7 @@
 //! 与具体数据库无关的 db 入口 + 驱动钩子 trait。
 //!
 //! mysql / sqlite / pgsql 三个后端模块各自 connect/close + 同名函数, 可单独使用;
-//! `db.use(后端模块)` 绑定后通过 db.query/execute/insert/transaction 调用 (同 cache.use(redis) 形态)。
+//! `db.use(后端模块)` 绑定后 connect/close/query/execute/insert/transaction 同名同参 (同 cache.use(redis) 形态)。
 //! 新增数据库 = 新文件实现 [Driver] 钩子 + 调一次 [register_backend]。
 
 use std::future::Future;
@@ -250,6 +250,37 @@ pub(crate) async fn op_transaction<DB: Driver>(
     transaction::<DB>(lua, pool, callback).await
 }
 
+/// 建立连接 (重复 connect 直接替换旧连接, 关旧池); 后端模块与 db 门面共用
+pub(crate) async fn op_connect<DB: Driver>(
+    lua: &Lua,
+    state: &DbState<DB>,
+    url: String,
+) -> LuaResult<()> {
+    let url = DB::connect_url(url);
+    let pool = Pool::<DB>::connect(&url)
+        .await
+        .context(format!("{} connect failed", <DB as Driver>::NAME))?;
+    let close_pool = pool.clone();
+    RuntimeState::get(lua).on_shutdown(Box::new(move || {
+        let pool = close_pool.clone();
+        Box::pin(async move {
+            pool.close().await;
+        })
+    }));
+    let old = state.write().await.replace(pool);
+    if let Some(old) = old {
+        old.close().await;
+    }
+    Ok(())
+}
+
+/// 关闭连接池; 未连接报 "<驱动> not connected"; 后端模块与 db 门面共用
+pub(crate) async fn op_close<DB: Driver>(state: &DbState<DB>) -> LuaResult<()> {
+    let pool = state.write().await.take().ok_or_else(not_connected::<DB>)?;
+    pool.close().await;
+    Ok(())
+}
+
 /// 生成后端模块表: connect/close/query/execute/insert/transaction, 参数与返回三库一致
 pub(crate) fn register_backend<DB: Driver>(
     lua: &'static Lua,
@@ -262,24 +293,7 @@ pub(crate) fn register_backend<DB: Driver>(
         "connect",
         lua.create_async_function(move |lua, url: String| {
             let st = st.clone();
-            async move {
-                let url = DB::connect_url(url);
-                let pool = Pool::<DB>::connect(&url)
-                    .await
-                    .context(format!("{} connect failed", <DB as Driver>::NAME))?;
-                let close_pool = pool.clone();
-                RuntimeState::get(&lua).on_shutdown(Box::new(move || {
-                    let pool = close_pool.clone();
-                    Box::pin(async move {
-                        pool.close().await;
-                    })
-                }));
-                let old = st.write().await.replace(pool);
-                if let Some(old) = old {
-                    old.close().await;
-                }
-                Ok(())
-            }
+            async move { op_connect::<DB>(&lua, &st, url).await }
         })?,
     )?;
 
@@ -288,11 +302,7 @@ pub(crate) fn register_backend<DB: Driver>(
         "close",
         lua.create_async_function(move |_lua, _: ()| {
             let st = st.clone();
-            async move {
-                let pool = st.write().await.take().ok_or_else(not_connected::<DB>)?;
-                pool.close().await;
-                Ok(())
-            }
+            async move { op_close::<DB>(&st).await }
         })?,
     )?;
 
@@ -351,14 +361,25 @@ pub(crate) enum Backend {
 }
 
 impl Backend {
-    pub(crate) fn name(&self) -> &'static str {
+    pub(crate) async fn connect(&self, lua: &Lua, url: String) -> LuaResult<()> {
         match self {
             #[cfg(feature = "mysql")]
-            Backend::MySql(_) => <MySql as Driver>::NAME,
+            Backend::MySql(s) => op_connect::<MySql>(lua, s, url).await,
             #[cfg(feature = "sqlite")]
-            Backend::Sqlite(_) => <Sqlite as Driver>::NAME,
+            Backend::Sqlite(s) => op_connect::<Sqlite>(lua, s, url).await,
             #[cfg(feature = "pgsql")]
-            Backend::Pg(_) => <Postgres as Driver>::NAME,
+            Backend::Pg(s) => op_connect::<Postgres>(lua, s, url).await,
+        }
+    }
+
+    pub(crate) async fn close(&self) -> LuaResult<()> {
+        match self {
+            #[cfg(feature = "mysql")]
+            Backend::MySql(s) => op_close::<MySql>(s).await,
+            #[cfg(feature = "sqlite")]
+            Backend::Sqlite(s) => op_close::<Sqlite>(s).await,
+            #[cfg(feature = "pgsql")]
+            Backend::Pg(s) => op_close::<Postgres>(s).await,
         }
     }
 
@@ -471,7 +492,7 @@ fn not_bound() -> LuaError {
 }
 
 /// 与具体数据库无关的入口: db.use(mysql/sqlite/pgsql) 绑定后,
-/// db.query/execute/insert/transaction 与后端模块同名同参; 绑定后永不回退
+/// db.connect/close/query/execute/insert/transaction 与后端模块同名同参; 绑定后永不回退
 pub struct DbModule {
     inner: Arc<RwLock<Option<Backend>>>,
 }
@@ -492,22 +513,32 @@ impl LuaModule for DbModule {
                 let m = m.clone();
                 async move {
                     let backend = backend_from_module(&lua, &module_arg)?;
-                    let connected = match &backend {
-                        #[cfg(feature = "mysql")]
-                        Backend::MySql(s) => s.read().await.is_some(),
-                        #[cfg(feature = "sqlite")]
-                        Backend::Sqlite(s) => s.read().await.is_some(),
-                        #[cfg(feature = "pgsql")]
-                        Backend::Pg(s) => s.read().await.is_some(),
-                    };
-                    if !connected {
-                        return Err(LuaError::RuntimeError(format!(
-                            "{} not connected",
-                            backend.name()
-                        )));
-                    }
                     *m.inner.write().await = Some(backend);
                     Ok(())
+                }
+            })?,
+        )?;
+
+        let m = module.clone();
+        api.set(
+            "connect",
+            lua.create_async_function(move |lua, url: String| {
+                let m = m.clone();
+                async move {
+                    let b = m.inner.read().await.clone().ok_or_else(not_bound)?;
+                    b.connect(&lua, url).await
+                }
+            })?,
+        )?;
+
+        let m = module.clone();
+        api.set(
+            "close",
+            lua.create_async_function(move |_lua, _: ()| {
+                let m = m.clone();
+                async move {
+                    let b = m.inner.read().await.clone().ok_or_else(not_bound)?;
+                    b.close().await
                 }
             })?,
         )?;
@@ -582,10 +613,10 @@ mod test {
     use sqlx::Sqlite;
 
     use super::DbModule;
-    #[cfg(feature = "mysql")]
+    #[cfg(feature = "sqlite")]
     use crate::module::LuaModule;
-    #[cfg(feature = "mysql")]
-    use crate::module::db::mysql::MysqlModule;
+    #[cfg(feature = "sqlite")]
+    use crate::module::db::sqlite::SqliteModule;
     use crate::module::testing::lua_with;
 
     #[test]
@@ -655,17 +686,55 @@ mod test {
         assert!(e.contains("db.use expects a database module"), "{e}");
     }
 
-    #[cfg(feature = "mysql")]
+    // 离线可跑: 未连接也可绑定, 门面 connect/close/query/execute/insert/transaction 与后端同名同参 (内存库)
+    #[cfg(feature = "sqlite")]
     #[tokio::test]
-    async fn db_use_requires_connected_backend_test() {
+    async fn db_facade_lifecycle_test() {
         let lua = lua_with::<DbModule>();
-        MysqlModule::registry(lua).unwrap();
+        SqliteModule::registry(lua).unwrap();
+        // 未绑定: connect/close 报 not bound
         let e = lua
-            .load("require('db').use(require('mysql'))")
+            .load("require('db').connect('sqlite::memory:')")
             .exec_async()
             .await
             .unwrap_err()
             .to_string();
-        assert!(e.contains("mysql not connected"), "{e}");
+        assert!(e.contains("db not bound"), "{e}");
+        let e = lua
+            .load("require('db').close()")
+            .exec_async()
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("db not bound"), "{e}");
+        // 未 connect 时绑定成功; 之后 query 报 sqlite not connected, 不回退
+        lua.load("require('db').use(require('sqlite'))")
+            .exec_async()
+            .await
+            .unwrap();
+        let e = lua
+            .load("require('db').query('select 1')")
+            .exec_async()
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("sqlite not connected"), "{e}");
+        // 门面全流程: connect → 建表/插入/事务/查询 → close → 报错不回退
+        lua.load(
+            r#"
+        local db = require('db')
+        db.connect('sqlite::memory:')
+        db.execute('create table t (id integer primary key, name text)')
+        assert(db.insert('insert into t (name) values(?)', 'tom') == 1)
+        assert(db.transaction(function(c) return c:execute('update t set name = ? where id = ?', 'cat', 1) == 1 end) == true)
+        assert(db.query('select name from t')[1].name == 'cat')
+        db.close()
+        local ok, err = pcall(db.query, 'select 1')
+        assert(not ok and tostring(err):find('sqlite not connected', 1, true), err)
+        "#,
+        )
+        .exec_async()
+        .await
+        .unwrap();
     }
 }

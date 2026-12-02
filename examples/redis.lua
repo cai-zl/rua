@@ -38,11 +38,11 @@ end
 -- 清空前缀内的所有 key
 redis.clear()
 
--- 复用: 把 redis 模块传给 cache, cache 的底层就换成这同一个 redis 实例 (同前缀, 互相可见; connect/close 仍由 redis 模块管)
+-- 复用: 把 redis 模块传给 cache, cache 的底层就换成这同一个 redis 实例 (同前缀, 互相可见); 之后 connect / close 走 cache 或 redis 都行, 二者共享连接
 local cache = require("cache")
 cache.use(redis)
 cache.set("via_cache", 1)
 -- 1
 print(redis.get("via_cache"))
 
-redis.close()
+cache.close()

@@ -19,9 +19,14 @@ pub(crate) fn check_ttl(ttl_ms: Option<u64>) -> LuaResult<()> {
 
 pub enum Backend {
     Local(LuaTable),
-    /// 共享 redis 模块的状态; connect/close 都由 redis 模块管, cache 不自建连接
+    /// 共享 redis 模块的状态; 连接由 redis 的 op_connect/op_close 建立与关闭, cache 只转发, 不自建连接
     #[cfg(feature = "redis")]
     Redis(RedisState),
+}
+
+#[cfg(feature = "redis")]
+fn not_bound() -> LuaError {
+    LuaError::RuntimeError("cache not bound: cache.use(require('redis'))".into())
 }
 
 pub struct CacheModule {
@@ -61,7 +66,7 @@ impl LuaModule for CacheModule {
         let api = lua.create_table()?;
         #[cfg(feature = "redis")]
         {
-            // use(redis): 把底层换成 redis 模块的共享连接 (必须已 connect); 绑定后永不回退本地
+            // use(redis): 把底层换成 redis 模块的共享状态 (未连接也可绑定); 绑定后永不回退本地
             let m = module.clone();
             api.set(
                 "use",
@@ -70,13 +75,46 @@ impl LuaModule for CacheModule {
                     async move {
                         redis::expect_module(&lua, &module)?;
                         let state = redis::state(&lua)?;
-                        // 未连接就拒绝: 用 redis 时连接缺失一律报错, 绝不回退本地
-                        if state.read().await.is_none() {
-                            return Err(LuaError::RuntimeError("redis not connected".to_string()));
-                        }
                         // 切换存储: 原本地条目不再可见 (不迁移)
                         *m.inner.write().await = Backend::Redis(state);
                         Ok(())
+                    }
+                })?,
+            )?;
+            // 绑定后 connect/close 与 redis 同名同参; 锁序 cache 锁 → redis 状态锁, 克隆 Arc 后先放 cache 锁
+            let m = module.clone();
+            api.set(
+                "connect",
+                lua.create_async_function(move |lua, (url, prefix): (String, Option<String>)| {
+                    let m = m.clone();
+                    async move {
+                        let guard = m.inner.read().await;
+                        match &*guard {
+                            Backend::Redis(c) => {
+                                let c = c.clone();
+                                drop(guard);
+                                redis::op_connect(&lua, &c, url, prefix).await
+                            }
+                            _ => Err(not_bound()),
+                        }
+                    }
+                })?,
+            )?;
+            let m = module.clone();
+            api.set(
+                "close",
+                lua.create_async_function(move |_lua, _: ()| {
+                    let m = m.clone();
+                    async move {
+                        let guard = m.inner.read().await;
+                        match &*guard {
+                            Backend::Redis(c) => {
+                                let c = c.clone();
+                                drop(guard);
+                                redis::op_close(&c).await
+                            }
+                            _ => Err(not_bound()),
+                        }
                     }
                 })?,
             )?;
@@ -310,15 +348,21 @@ mod test {
         assert!(err.to_string().contains("ttl must be greater than 0"));
     }
 
+    // 离线可跑: 门面生命周期 — 未绑定报错 / use 未连接也可绑定 / connect/close 与 redis 同名同参 (127.0.0.1:1 无服务走错误路径)
     #[cfg(feature = "redis")]
     #[tokio::test]
-    async fn use_requires_connected_redis() {
+    async fn cache_facade_lifecycle_test() {
         let lua = testing::lua_with::<CacheModule>();
         RedisModule::registry(lua).unwrap();
-        lua.load("local c = require('cache') c.set('a', 1)")
+        // 未绑定: connect/close 报 not bound
+        let err = lua
+            .load("require('cache').connect('redis://127.0.0.1:1/')")
             .exec_async()
             .await
-            .unwrap();
+            .unwrap_err();
+        assert!(err.to_string().contains("cache not bound"));
+        let err = lua.load("require('cache').close()").exec_async().await;
+        assert!(err.unwrap_err().to_string().contains("cache not bound"));
         // 传错对象被拒
         let err = lua
             .load("require('cache').use({})")
@@ -326,16 +370,33 @@ mod test {
             .await
             .unwrap_err();
         assert!(err.to_string().contains("expects the redis module"));
-        // redis 未连接: 绑定直接报错, 不切换; cache 仍是本地, a 还在
+        // 本地先写一条; 未 connect 时 use 成功 (可先绑定后连接), 本地条目不再可见, 不回退
+        lua.load("local c = require('cache') c.set('a', 1)")
+            .exec_async()
+            .await
+            .unwrap();
+        lua.load("require('cache').use(require('redis'))")
+            .exec_async()
+            .await
+            .unwrap();
         let err = lua
-            .load("return require('cache').use(require('redis'))")
+            .load("return require('cache').get('a')")
             .exec_async()
             .await
             .unwrap_err();
         assert!(err.to_string().contains("redis not connected"));
-        lua.load("assert(require('cache').get('a') == 1)")
+        // connect 走 cache (1 端口无服务 → 连接失败); close 仍报未连接
+        let err = lua
+            .load("require('cache').connect('redis://127.0.0.1:1/')")
             .exec_async()
             .await
-            .unwrap();
+            .unwrap_err();
+        assert!(err.to_string().contains("redis connect failed"));
+        let err = lua
+            .load("require('cache').close()")
+            .exec_async()
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("redis not connected"));
     }
 }

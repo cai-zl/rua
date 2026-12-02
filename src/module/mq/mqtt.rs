@@ -61,185 +61,6 @@ impl MqttModule {
         })
     }
 
-    async fn init(
-        &self,
-        id: String,
-        host: String,
-        port: u16,
-        username: Option<String>,
-        password: Option<String>,
-        qos: Option<u8>,
-        tls: Option<bool>,
-    ) -> LuaResult<()> {
-        let qos = Self::parse_qos(qos)?;
-        let mut mqtt = self.inner.write().await;
-        mqtt.id = Some(id);
-        mqtt.host = Some(host);
-        mqtt.port = Some(port);
-        mqtt.username = username;
-        mqtt.password = password;
-        mqtt.qos = qos;
-        mqtt.tls = tls.unwrap_or(false);
-        Ok(())
-    }
-
-    async fn connect(
-        &self,
-        state: &Arc<RuntimeState>,
-        topics: Option<Vec<String>>,
-        callback: LuaFunction,
-    ) -> LuaResult<()> {
-        let (id, host, port, username, password, qos) = {
-            let mqtt = self.inner.read().await;
-            match (&mqtt.id, &mqtt.host, mqtt.port) {
-                (Some(id), Some(host), Some(port)) => (
-                    id.clone(),
-                    host.clone(),
-                    port,
-                    mqtt.username.clone(),
-                    mqtt.password.clone(),
-                    mqtt.qos,
-                ),
-                _ => {
-                    return Err(LuaError::RuntimeError(
-                        "id or host or port cannot be empty".to_string(),
-                    ));
-                }
-            }
-        };
-        // 检查与写入同一把写锁, 避免并发 connect 各自通过检查产生双连接
-        let mut mqtt = self.inner.write().await;
-        if mqtt.client.is_some() {
-            return Err(LuaError::RuntimeError("mqtt already connected".to_string()));
-        }
-        let mut options = rumqttc::MqttOptions::new(id, host, port);
-        options.set_keep_alive(Duration::from_secs(60));
-        if let (Some(u), Some(p)) = (username, password) {
-            options.set_credentials(u, p);
-        }
-        if mqtt.tls {
-            options.set_transport(rumqttc::Transport::tls_with_default_config());
-        }
-        let filters: Vec<SubscribeFilter> = topics
-            .unwrap_or_default()
-            .into_iter()
-            .map(|t| SubscribeFilter::new(t, qos))
-            .collect();
-        // 运行中订阅集: subscribe/unsubscribe 修改, 重连后按当前集合重新订阅
-        let subs = Arc::new(RwLock::new(filters));
-        let initial = subs.read().await.clone();
-        let (client, mut event_loop) = rumqttc::AsyncClient::new(options, 10);
-        if !initial.is_empty() {
-            // 首次订阅请求入队, 连上后由事件循环发出; topic 非法时 connect 直接报错
-            if let Err(e) = client.subscribe_many(initial).await {
-                return Err(LuaError::RuntimeError(e.to_string()));
-            }
-        }
-        let (tx, mut rx) = mpsc::channel::<MqttMessage>(64);
-        mqtt.generation += 1;
-        let generation = mqtt.generation;
-
-        // broker 事件循环 -> channel; 连接错误后继续 poll 即由 rumqttc 自动重连, 重连成功 (Err 之后的 ConnAck)
-        // 时重新订阅 (clean_session 下 broker 已清掉订阅); 仅 close()/shutdown 的主动断开或 receiver 被丢弃时退出
-        let mqtt_state = self.inner.clone();
-        let loop_state = state.clone();
-        // client 本体移入事件循环; 此克隆供下方状态登记与关闭钩子使用
-        let shutdown_client = client.clone();
-        let event_subs = subs.clone();
-        let eventloop_handle = tokio::spawn(async move {
-            let mut reconnecting = false;
-            loop {
-                match event_loop.poll().await {
-                    Ok(rumqttc::Event::Outgoing(rumqttc::Outgoing::Disconnect)) => break,
-                    Ok(rumqttc::Event::Incoming(rumqttc::Packet::ConnAck(_))) if reconnecting => {
-                        reconnecting = false;
-                        let filters = event_subs.read().await.clone();
-                        if !filters.is_empty()
-                            && let Err(e) = client.subscribe_many(filters).await
-                        {
-                            loop_state
-                                .report_error("mqtt", &format!("subscribe failed: {e}"))
-                                .await;
-                        }
-                    }
-                    Ok(rumqttc::Event::Incoming(rumqttc::Packet::Publish(v))) => {
-                        // payload 按 UTF-8 文本处理, 非 UTF-8 字节被替换为 U+FFFD
-                        let payload = String::from_utf8_lossy(&v.payload);
-                        if tx
-                            .send(MqttMessage::new(v.topic, payload.to_string()))
-                            .await
-                            .is_err()
-                        {
-                            break;
-                        }
-                    }
-                    Ok(_) => {}
-                    Err(e) => {
-                        // close() 已作废本代连接: 不再重连也不上报
-                        if mqtt_state.read().await.generation != generation {
-                            break;
-                        }
-                        loop_state
-                            .report_error("mqtt", &format!("connection lost, reconnecting: {e}"))
-                            .await;
-                        reconnecting = true;
-                        tokio::time::sleep(RECONNECT_DELAY).await;
-                    }
-                }
-            }
-            let mut mqtt = mqtt_state.write().await;
-            if mqtt.generation == generation {
-                mqtt.client = None;
-                if let Some(receiver) = mqtt.receiver.take() {
-                    receiver.abort();
-                }
-            }
-        });
-        state.track("mqtt/eventloop", eventloop_handle.abort_handle());
-
-        let callback_state = state.clone();
-        let receiver_handle = tokio::spawn(async move {
-            while let Some(msg) = rx.recv().await {
-                if let Err(e) = callback.call_async::<()>((msg.topic, msg.payload)).await {
-                    callback_state
-                        .report_error("mqtt callback", &format!("{e}"))
-                        .await;
-                }
-            }
-        });
-        state.track("mqtt/receiver", receiver_handle.abort_handle());
-
-        mqtt.client = Some(shutdown_client.clone());
-        mqtt.receiver = Some(receiver_handle.abort_handle());
-        mqtt.subscriptions = Some(subs);
-        // 脚本结束/进程退出时断开连接 (client 本体已移入事件循环, 关闭钩子用克隆)
-        state.on_shutdown(Box::new(move || {
-            let client = shutdown_client.clone();
-            Box::pin(async move {
-                let _ = client.disconnect().await;
-            })
-        }));
-        Ok(())
-    }
-
-    /// Disconnects from the broker and stops the message callback task.
-    pub async fn close(&self) -> anyhow::Result<()> {
-        let (client, receiver) = {
-            let mut mqtt = self.inner.write().await;
-            // 作废本代连接: 正在重连的旧事件循环看到代数变化即退出
-            mqtt.generation += 1;
-            (mqtt.client.take(), mqtt.receiver.take())
-        };
-        let Some(client) = client else {
-            return Err(anyhow::anyhow!("mqtt not connected"));
-        };
-        let _ = client.disconnect().await;
-        if let Some(receiver) = receiver {
-            receiver.abort();
-        }
-        Ok(())
-    }
-
     fn register(self: &Arc<Self>, lua: &Lua) -> anyhow::Result<()> {
         let api = lua.create_table()?;
         let m = self.clone();
@@ -258,7 +79,7 @@ impl MqttModule {
                 )| {
                     let m = m.clone();
                     async move {
-                        m.init(id, host, port, username, password, qos, tls).await?;
+                        op_init(&m.inner, id, host, port, username, password, qos, tls).await?;
                         Ok(())
                     }
                 },
@@ -268,11 +89,10 @@ impl MqttModule {
         api.set(
             "connect",
             lua.create_async_function(
-                move |_lua, (topics, callback): (Option<Vec<String>>, LuaFunction)| {
+                move |lua, (topics, callback): (Option<Vec<String>>, LuaFunction)| {
                     let m = m.clone();
-                    let state = RuntimeState::get(&_lua);
                     async move {
-                        m.connect(&state, topics, callback).await?;
+                        op_connect(&lua, &m.inner, topics, callback).await?;
                         Ok(())
                     }
                 },
@@ -313,7 +133,7 @@ impl MqttModule {
             lua.create_async_function(move |_lua, _: ()| {
                 let m = m.clone();
                 async move {
-                    m.close().await?;
+                    op_close(&m.inner).await?;
                     Ok(())
                 }
             })?,
@@ -321,6 +141,188 @@ impl MqttModule {
         lua.register_module(<Self as LuaModule>::NAME, api)?;
         Ok(())
     }
+}
+
+/// 写入连接参数 (id/host/port/凭据/qos/tls); mqtt 模块与 mq 门面共用
+pub(crate) async fn op_init(
+    state: &MqttState,
+    id: String,
+    host: String,
+    port: u16,
+    username: Option<String>,
+    password: Option<String>,
+    qos: Option<u8>,
+    tls: Option<bool>,
+) -> LuaResult<()> {
+    let qos = MqttModule::parse_qos(qos)?;
+    let mut mqtt = state.write().await;
+    mqtt.id = Some(id);
+    mqtt.host = Some(host);
+    mqtt.port = Some(port);
+    mqtt.username = username;
+    mqtt.password = password;
+    mqtt.qos = qos;
+    mqtt.tls = tls.unwrap_or(false);
+    Ok(())
+}
+
+/// 建立连接; mqtt 模块与 mq 门面共用
+pub(crate) async fn op_connect(
+    lua: &Lua,
+    state: &MqttState,
+    topics: Option<Vec<String>>,
+    callback: LuaFunction,
+) -> LuaResult<()> {
+    let rt = RuntimeState::get(lua);
+    let (id, host, port, username, password, qos) = {
+        let mqtt = state.read().await;
+        match (&mqtt.id, &mqtt.host, mqtt.port) {
+            (Some(id), Some(host), Some(port)) => (
+                id.clone(),
+                host.clone(),
+                port,
+                mqtt.username.clone(),
+                mqtt.password.clone(),
+                mqtt.qos,
+            ),
+            _ => {
+                return Err(LuaError::RuntimeError(
+                    "id or host or port cannot be empty".to_string(),
+                ));
+            }
+        }
+    };
+    // 检查与写入同一把写锁, 避免并发 connect 各自通过检查产生双连接
+    let mut mqtt = state.write().await;
+    if mqtt.client.is_some() {
+        return Err(LuaError::RuntimeError("mqtt already connected".to_string()));
+    }
+    let mut options = rumqttc::MqttOptions::new(id, host, port);
+    options.set_keep_alive(Duration::from_secs(60));
+    if let (Some(u), Some(p)) = (username, password) {
+        options.set_credentials(u, p);
+    }
+    if mqtt.tls {
+        options.set_transport(rumqttc::Transport::tls_with_default_config());
+    }
+    let filters: Vec<SubscribeFilter> = topics
+        .unwrap_or_default()
+        .into_iter()
+        .map(|t| SubscribeFilter::new(t, qos))
+        .collect();
+    // 运行中订阅集: subscribe/unsubscribe 修改, 重连后按当前集合重新订阅
+    let subs = Arc::new(RwLock::new(filters));
+    let initial = subs.read().await.clone();
+    let (client, mut event_loop) = rumqttc::AsyncClient::new(options, 10);
+    if !initial.is_empty() {
+        // 首次订阅请求入队, 连上后由事件循环发出; topic 非法时 connect 直接报错
+        if let Err(e) = client.subscribe_many(initial).await {
+            return Err(LuaError::RuntimeError(e.to_string()));
+        }
+    }
+    let (tx, mut rx) = mpsc::channel::<MqttMessage>(64);
+    mqtt.generation += 1;
+    let generation = mqtt.generation;
+
+    // broker 事件循环 -> channel; 连接错误后继续 poll 即由 rumqttc 自动重连, 重连成功 (Err 之后的 ConnAck)
+    // 时重新订阅 (clean_session 下 broker 已清掉订阅); 仅 close()/shutdown 的主动断开或 receiver 被丢弃时退出
+    let mqtt_state = state.clone();
+    let loop_state = rt.clone();
+    // client 本体移入事件循环; 此克隆供下方状态登记与关闭钩子使用
+    let shutdown_client = client.clone();
+    let event_subs = subs.clone();
+    let eventloop_handle = tokio::spawn(async move {
+        let mut reconnecting = false;
+        loop {
+            match event_loop.poll().await {
+                Ok(rumqttc::Event::Outgoing(rumqttc::Outgoing::Disconnect)) => break,
+                Ok(rumqttc::Event::Incoming(rumqttc::Packet::ConnAck(_))) if reconnecting => {
+                    reconnecting = false;
+                    let filters = event_subs.read().await.clone();
+                    if !filters.is_empty()
+                        && let Err(e) = client.subscribe_many(filters).await
+                    {
+                        loop_state
+                            .report_error("mqtt", &format!("subscribe failed: {e}"))
+                            .await;
+                    }
+                }
+                Ok(rumqttc::Event::Incoming(rumqttc::Packet::Publish(v))) => {
+                    // payload 按 UTF-8 文本处理, 非 UTF-8 字节被替换为 U+FFFD
+                    let payload = String::from_utf8_lossy(&v.payload);
+                    if tx
+                        .send(MqttMessage::new(v.topic, payload.to_string()))
+                        .await
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+                Ok(_) => {}
+                Err(e) => {
+                    // close() 已作废本代连接: 不再重连也不上报
+                    if mqtt_state.read().await.generation != generation {
+                        break;
+                    }
+                    loop_state
+                        .report_error("mqtt", &format!("connection lost, reconnecting: {e}"))
+                        .await;
+                    reconnecting = true;
+                    tokio::time::sleep(RECONNECT_DELAY).await;
+                }
+            }
+        }
+        let mut mqtt = mqtt_state.write().await;
+        if mqtt.generation == generation {
+            mqtt.client = None;
+            if let Some(receiver) = mqtt.receiver.take() {
+                receiver.abort();
+            }
+        }
+    });
+    rt.track("mqtt/eventloop", eventloop_handle.abort_handle());
+
+    let callback_state = rt.clone();
+    let receiver_handle = tokio::spawn(async move {
+        while let Some(msg) = rx.recv().await {
+            if let Err(e) = callback.call_async::<()>((msg.topic, msg.payload)).await {
+                callback_state
+                    .report_error("mqtt callback", &format!("{e}"))
+                    .await;
+            }
+        }
+    });
+    rt.track("mqtt/receiver", receiver_handle.abort_handle());
+
+    mqtt.client = Some(shutdown_client.clone());
+    mqtt.receiver = Some(receiver_handle.abort_handle());
+    mqtt.subscriptions = Some(subs);
+    // 脚本结束/进程退出时断开连接 (client 本体已移入事件循环, 关闭钩子用克隆)
+    rt.on_shutdown(Box::new(move || {
+        let client = shutdown_client.clone();
+        Box::pin(async move {
+            let _ = client.disconnect().await;
+        })
+    }));
+    Ok(())
+}
+
+/// 断开连接并停止消息回调任务; mqtt 模块与 mq 门面共用
+pub(crate) async fn op_close(state: &MqttState) -> anyhow::Result<()> {
+    let (client, receiver) = {
+        let mut mqtt = state.write().await;
+        // 作废本代连接: 正在重连的旧事件循环看到代数变化即退出
+        mqtt.generation += 1;
+        (mqtt.client.take(), mqtt.receiver.take())
+    };
+    let Some(client) = client else {
+        return Err(anyhow::anyhow!("mqtt not connected"));
+    };
+    let _ = client.disconnect().await;
+    if let Some(receiver) = receiver {
+        receiver.abort();
+    }
+    Ok(())
 }
 
 /// 发布消息; 未连接报 "mqtt not connected" (mqtt 模块与 mq 门面共用)

@@ -31,7 +31,7 @@ rua init [--full]   # 已自行建好目录并进入时: 在当前空目录生�
 
 | 模块 | feature | 说明 |
 |---|---|---|
-| `cache` | `cache` | 进程内 KV 缓存：get / set / del / has / keys / len / clear；set 支持可选 TTL（过期惰性删除）。**推荐优先使用**；需要跨进程共享/持久化时 `cache.use(redis)` 切到 redis，调用点不改 |
+| `cache` | `cache` | 进程内 KV 缓存：get / set / del / has / keys / len / clear；set 支持可选 TTL（过期惰性删除）。**推荐优先使用**；需要跨进程共享/持久化时 `cache.use(redis)` 切到 redis，connect / close 也走 cache，调用点不改 |
 | `task` | `rt` | 任务调度：once 用 `run`，loop / delay / cron 用 `start`，支持参数、`repeat_run`、`:stop()` 取消、可选 handler 超时；cron 任务支持表达式（5/6 段，按本地时间）；间隔从上次运行结束起算，handler 慢于间隔也不会背靠背连发 |
 | `rt` | `rt` | 定时执行 `schedule`（返回句柄 `:stop()`，可选超时）、单次执行脚本/函数 `execute`、加载脚本为函数、后台错误钩子 `on_error`、等待 Ctrl+C（`wait_ctrl_c`）、并发执行 `spawn`（后台执行函数，句柄 `:wait` / `:stop`）、退出前钩子 `on_shutdown`、优雅退出 `exit`（可带退出码）、休眠 `sleep`（毫秒，异步） |
 | `cmd` | `std` | 外部进程：`exec`（等待并捕获输出）、`run`（等待并实时透传输出）、`output`（返回 code / stdout / stderr，非零不报错）、`spawn`（后台执行，返回句柄 `pid / wait / kill / exit_code`）；`cmd.new(prog)` 构造器：`arg / args / cwd / env` + `exec / run / spawn / output` |
@@ -42,12 +42,12 @@ rua init [--full]   # 已自行建好目录并进入时: 在当前空目录生�
 | `tcp` | `socket` | TCP 客户端/服务端：`connect(addr, timeout_ms?)` → 连接句柄 `conn:read(n, timeout_ms?)` / `read_line(timeout_ms?)` / `read_exact(n, timeout_ms?)`（超时均可选，超时报错，对端关闭返回 nil）/ `write(data)` / `close()` / `peer_addr()`；`listen(addr, handler)` 后台 accept，`handler(conn)` 每连接一个协程、返回即关闭，句柄 `srv:addr()` / `srv:close()`；handler 报错走 `rt.on_error`（source `tcp`），脚本结束服务随之关闭 |
 | `udp` | `socket` | UDP：`bind(addr?)` → `s:send_to(data, addr)` / `s:recvfrom(size?, timeout_ms?)`（返回 `data, 对端地址`，size 默认 65535、更小时截断，超时报错）/ `s:local_addr()` / `s:close()` |
 | `mqtt` | `mq` | rumqttc 客户端：init（可选 QoS / TLS）/ connect / publish（qos / retain 选项）/ subscribe / unsubscribe / close，消息回调分发，断线自动重连（重连后按当前订阅集重新订阅） |
-| `mq` | `mq` | 与具体消息中间件无关的入口：`mq.use(require("mqtt"))` 绑定一个已连接的后端，之后 mq.publish / subscribe / unsubscribe 与后端同名同参（绑定后永不回退，后端 close 后 mq.* 直接报错）；init / connect / close 仍在 mqtt |
+| `mq` | `mq` | 与具体消息中间件无关的入口：`mq.use(require("mqtt"))` 绑定后端后，init / connect / publish / subscribe / unsubscribe / close 与 mqtt 同名同参（绑定后永不回退，close 后 mq.* 直接报错）；mqtt 仍可单独使用 |
 | `mysql` | `db` | sqlx 连接池：query / execute / insert（返回 last_insert_id）/ transaction，支持 `?` 参数绑定，防 SQL 注入 |
-| `db` | `db` | 与具体数据库无关的入口：`db.use(require("mysql" / "sqlite" / "pgsql"))` 绑定一个已连接的后端，之后 db.query / execute / insert / transaction 与后端同名同参（绑定后永不回退，后端 close 后 db.* 直接报错） |
+| `db` | `db` | 与具体数据库无关的入口：`db.use(require("mysql" / "sqlite" / "pgsql"))` 绑定后端后，connect / close / query / execute / insert / transaction 与后端同名同参（绑定后永不回退，close 后 db.* 直接报错） |
 | `sqlite` | `db` | sqlx 连接池：与 mysql 同名同参（insert 返回 last_insert_rowid），URL 形如 `sqlite://路径`（`?mode=rwc` 创建）或 `sqlite::memory:`，无需服务 |
 | `pgsql` | `db` | sqlx 连接池：与 mysql 同名同参，`?` 占位符内部转 `$1..$n`（字符串参数进 jsonb 等列要显式 `?::jsonb`）；insert 返回 nil，要主键用 `query("insert ... returning id")` |
-| `redis` | `redis`（含 `cache`） | redis 客户端：与 `cache` 同名同参的 get / set / del / has / keys / len / clear（值为 JSON 编码，table 也可存），connect(url, prefix?) / close，断线自动重连；可单独使用，也可作为 `cache` 的后端（`cache.use(redis)`，需已连接；未连接/断线时报错，不回退本地） |
+| `redis` | `redis`（含 `cache`） | redis 客户端：与 `cache` 同名同参的 get / set / del / has / keys / len / clear（值为 JSON 编码，table 也可存），connect(url, prefix?) / close，断线自动重连；可单独使用，也可作为 `cache` 的后端（`cache.use(redis)` 后 `cache.connect/close` 与 redis 同名同参；未连接/断线时报错，不回退本地） |
 | `geo` | `std` | 地理计算：geodesic 距离、方位角、目的地坐标 |
 | `log` | `std` | 带本地时间戳的彩色日志：trace / debug / info / warn / error，任意个数、类型参数（table 输出 JSON）；`set_level` / `get_level` 级别过滤；`set_file` 同时追加到文件；`set_time_format` 时间格式（默认 `yyyy-MM-dd HH:mm:ss`）；`log.new(name)` 带前缀、可独立设级别的 logger |
 | `serde` | `std` | table ↔ JSON / XML / TOML / YAML（XML：`@key` 属性、`#text` 文本、数组为重复元素）：to_json / from_json / to_xml / from_xml / to_toml / from_toml / to_yaml / from_yaml；`is_json / is_toml / is_yaml / is_xml(s)` 校验字符串是否为合法文档（返回 `ok, err?`，非法附解析器错误原因）；`null` 为 JSON null 标记值（不等于 nil） |

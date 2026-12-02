@@ -147,6 +147,39 @@ pub(crate) async fn conn(inner: &RedisState) -> LuaResult<RedisConn> {
         .ok_or_else(|| LuaError::RuntimeError("redis not connected".to_string()))
 }
 
+/// 建立连接 (重复 connect 直接替换旧连接); redis 模块与 cache 门面共用
+pub(crate) async fn op_connect(
+    lua: &Lua,
+    inner: &RedisState,
+    url: String,
+    prefix: Option<String>,
+) -> LuaResult<()> {
+    let prefix = prefix.unwrap_or_else(|| DEFAULT_PREFIX.to_string());
+    let conn = RedisConn::connect(&url, prefix)
+        .await
+        .map_err(|e| LuaError::RuntimeError(e.to_string()))?;
+    // 退出时断开: 同 mysql 的 on_shutdown 写法
+    let hook_inner = inner.clone();
+    RuntimeState::get(lua).on_shutdown(Box::new(move || {
+        let inner = hook_inner.clone();
+        Box::pin(async move {
+            *inner.write().await = None;
+        })
+    }));
+    *inner.write().await = Some(conn);
+    Ok(())
+}
+
+/// 断开连接; 未连接报 "redis not connected" (同 mysql.close); redis 模块与 cache 门面共用
+pub(crate) async fn op_close(inner: &RedisState) -> LuaResult<()> {
+    inner
+        .write()
+        .await
+        .take()
+        .map(|_| ())
+        .ok_or_else(|| LuaError::RuntimeError("redis not connected".to_string()))
+}
+
 /// cache.use 的入参校验: 必须是 require("redis") 返回的那个模块 table (package.loaded.redis)
 pub(crate) fn expect_module(lua: &Lua, module: &LuaTable) -> LuaResult<()> {
     let loaded = lua
@@ -186,22 +219,7 @@ impl LuaModule for RedisModule {
             "connect",
             lua.create_async_function(move |lua, (url, prefix): (String, Option<String>)| {
                 let m = m.clone();
-                async move {
-                    let prefix = prefix.unwrap_or_else(|| DEFAULT_PREFIX.to_string());
-                    let conn = RedisConn::connect(&url, prefix)
-                        .await
-                        .map_err(|e| LuaError::RuntimeError(e.to_string()))?;
-                    // 退出时断开: 同 mysql 的 on_shutdown 写法
-                    let inner = m.inner.clone();
-                    RuntimeState::get(&lua).on_shutdown(Box::new(move || {
-                        let inner = inner.clone();
-                        Box::pin(async move {
-                            *inner.write().await = None;
-                        })
-                    }));
-                    *m.inner.write().await = Some(conn);
-                    Ok(())
-                }
+                async move { op_connect(&lua, &m.inner, url, prefix).await }
             })?,
         )?;
 
@@ -211,14 +229,7 @@ impl LuaModule for RedisModule {
             "close",
             lua.create_async_function(move |_lua, _: ()| {
                 let m = m.clone();
-                async move {
-                    m.inner
-                        .write()
-                        .await
-                        .take()
-                        .map(|_| ())
-                        .ok_or_else(|| LuaError::RuntimeError("redis not connected".to_string()))
-                }
+                async move { op_close(&m.inner).await }
             })?,
         )?;
 

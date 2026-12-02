@@ -139,7 +139,7 @@ rua run                # project default task (cwd anywhere inside the project)
 - **once tasks `:run()`, loop/delay/cron tasks `:start()`**; `:repeat_run(n)` is
   delay-only; `:stop()` cancels.
 - **Deletion verbs**: KV `cache.del`; filesystem/list `remove*`.
-- **KV: reach for `cache` first** — process-local, no service needed. Keep those calls and switch an existing script to redis with `cache.use(redis)` (needs a connected `redis`); `require("redis")` also works standalone (same 7 functions, JSON values).
+- **KV: reach for `cache` first** — process-local, no service needed. Keep those calls and switch an existing script to redis with `cache.use(redis)` (bind first, then `cache.connect(url)`); `require("redis")` also works standalone (same 7 functions, JSON values).
 - **Env pairs** `env.get` / `env.set`; exit-wait is
   `rt.wait_ctrl_c()`, exit-with-code is `rt.exit(code)`.
 - **`len` means count** everywhere (cache/list `len`, tar/zip `:len` — entry
@@ -179,7 +179,8 @@ local cache = require("cache")        -- preferred KV: process-local, no service
 cache.set(k, v, ttl_ms?)         -- v may be any Lua value incl. tables; ttl_ms optional
 cache.get(k)            -- value or nil (expired entries read as absent)
 cache.del(k) cache.has(k) cache.keys() cache.len() cache.clear()   -- keys/len skip expired entries
-cache.use(redis)                 -- swap cache's backend to the redis module's connection (must be connected; errors, never falls back to local)
+cache.use(redis)                 -- swap cache's backend to the redis module's connection (bind before or after connect; errors, never falls back to local)
+cache.connect(url, prefix?) cache.close()   -- same as redis.* once bound
 
 local task = require("task")
 local t = task.new("once"|"loop"|"delay"|"cron", handler, interval_or_cron, timeout_ms?)
@@ -265,10 +266,12 @@ mqtt.publish(topic, payload, { qos = 1, retain = true }?)      -- opts optional 
 mqtt.close()                   -- publish buffers while reconnecting; raises after close()
 
 local mq = require("mq")                 -- broker-agnostic entry over mqtt (same shape as db / cache.use)
-mq.use(require("mqtt"))                  -- bind a connected backend module; init/connect/close stay in mqtt;
-                                         -- never falls back — after mqtt.close(), mq.* raises "mqtt not connected"
+mq.use(require("mqtt"))                  -- bind the backend module (connected or not); never falls back
+mq.init(id, host, port, user?, pass?, qos?, tls?)   -- init/connect/close: same signatures as mqtt
+mq.connect({ topics }, callback)
 mq.publish(topic, payload, { qos = 1, retain = true }?)   -- same signatures as the bound backend
 mq.subscribe({ topics }, qos?) mq.unsubscribe({ topics })
+mq.close()                               -- after close (or before connect), mq.* raises "mqtt not connected"
 
 local mysql = require("mysql")
 mysql.connect(url)                       -- mysql://user:pass@host:3306/db
@@ -291,8 +294,9 @@ pgsql.connect("postgres://user:pass@host:5432/db")   -- pgsql:// prefix also acc
                                          -- string params into jsonb/date columns need explicit cast: ?::jsonb
 
 local db = require("db")                 -- database-agnostic entry over mysql/sqlite/pgsql
-db.use(require("sqlite"))                -- bind a connected backend module; never falls back;
-                                         -- after the backend closes, db.* raises "<name> not connected"
+db.use(require("sqlite"))                -- bind a backend module (connected or not); never falls back;
+                                         -- before connect / after close, db.* raises "<name> not connected"
+db.connect(url) db.close()               -- same signatures as the bound backend
 db.query(sql, ...params) db.execute(sql, ...params) db.insert(sql, ...params)
 db.transaction(function(conn) conn:execute(sql, ...params) end)   -- same signatures as the bound backend
 
@@ -303,8 +307,8 @@ redis.close()                             -- values are JSON (tables OK, functio
                                           -- keys/len/clear stay inside prefix; ops before connect raise
                                           -- "redis not connected"; a dropped connection raises and
                                           -- reconnects in the background (next calls wait for it)
-cache.use(redis)                          -- cache.* now share this exact connection + prefix;
-                                          -- never falls back to local cache, errors propagate
+cache.use(redis)                          -- cache.* now share this exact connection + prefix (bind before or
+                                          -- after connect); cache.connect/close = redis.*; never falls back to local
 
 local serde = require("serde")
 serde.to_json(t) serde.from_json(s)      -- JSON null <-> serde.null (userdata, ~= nil)
@@ -416,9 +420,9 @@ require("<name>")                        -- once `ext` is registered, auto-loads
   (connect topics + `mqtt.subscribe` - `mqtt.unsubscribe`) is
   re-subscribed automatically. `mqtt.close()` is the manual way out —
   after `close`, `publish` raises "mqtt not connected".
-  `mq.use(mqtt)` binds that same live connection; after `mqtt.close()`
-  every `mq.*` raises — rebind is unnecessary, just `mqtt.connect` again
-  (mq holds the shared state, it never falls back).
+  `mq.use(mqtt)` binds that same shared state, so `mq.init/connect/close`
+  work too; after `close`, every `mq.*` op raises "mqtt not connected" —
+  rebind is unnecessary, just `mq.connect` again (mq never falls back).
 - **mysql**: DECIMAL columns return **strings** (exact precision); NULL
   timestamp/date/time columns omit the key; parameters bind only
   nil/bool/integer/number/string.
