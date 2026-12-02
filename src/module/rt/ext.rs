@@ -20,6 +20,9 @@ impl ExtModule {
     }
 
     fn check_new(reg: &Registry, name: &str) -> LuaResult<()> {
+        if let Some(msg) = crate::module::missing_builtin(name) {
+            return Err(LuaError::RuntimeError(msg));
+        }
         if crate::module::is_builtin(name) {
             return Err(LuaError::RuntimeError(format!(
                 "module `{name}` is a built-in module"

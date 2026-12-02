@@ -53,7 +53,7 @@ First build is slow: `mlua` `vendored` compiles Lua 5.4 C sources from scratch (
 - **Adding a Lua module requires all steps** or it won't be visible to scripts:
   1. New file `src/module/<目录>/<name>.rs` implementing `LuaModule` (directory = one Cargo feature; file name = `NAME`; shape per *Module Layout Rules*)
   2. Its third-party deps marked `optional = true` in `Cargo.toml` and attached to the directory feature in `[features]`
-  3. cfg-gated `use self::...` in `src/module/mod.rs`, type added to the `BUILTIN` table (also cfg-gated), name added to `ALL`
+  3. cfg-gated `use self::...` in `src/module/mod.rs`, type added to the `BUILTIN` table (also cfg-gated), name added to `ALL`; 名字与 feature 不同的（如 `tar`→`archive`）同时在 `MODULE_FEATURE` 补一行（未编译进时的报错提示用）
   Then add an `examples/<name>.lua`.
 - **对外 API 变更必须同步文档**：任何对外 Lua API 的变更（新增模块/函数/参数、行为或错误语义变化）完成后，必须同步更新 `README.md`（模块一览/说明）和 `skills/rua/SKILL.md`（签名、Gotchas）；文档未同步的 API 变更视同未完成。
 - **Naming**: Lua function names are `snake_case`, verbs first (`get/set/read/write/execute`, `read_/write_/create_/remove_`, `to_/from_` for serde). Stateless/service modules use dot-call (`file.read_string`); objects returned by constructors use colon-call (`task.new(...):start()`, `list.new():push()`, archive handles `:save/:extract`). Verb choices are fixed: deletion is `del` for KV (`cache.del`, Redis-style) and `remove*` for filesystem/list (`file.remove_file`, `list:remove`); once tasks execute with `:run()`, loop/delay/cron scheduling starts with `:start()`; blocking waits are `wait_*` (`rt.wait_ctrl_c`); env access pairs as `env.get`/`env.set`.

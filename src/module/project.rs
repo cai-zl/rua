@@ -78,6 +78,7 @@ impl ProjectModule {
             })?;
             preload.set(key, hook)?;
         }
+        module::reserve_missing(lua)?;
         Ok(())
     }
 
@@ -173,6 +174,9 @@ impl ProjectModule {
     pub(crate) fn add_dep(name: &str) -> anyhow::Result<()> {
         if name == Self::NAME {
             anyhow::bail!("module `{name}` is always available in a project");
+        }
+        if let Some(msg) = module::missing_builtin(name) {
+            anyhow::bail!("{msg}");
         }
         if !module::is_builtin(name) {
             anyhow::bail!(
@@ -280,6 +284,9 @@ impl LuaModule for ProjectModule {
             "dep",
             lua.create_function(|lua, name: String| {
                 // 只允许内置模块; 重复声明忽略
+                if let Some(msg) = module::missing_builtin(&name) {
+                    return Err(LuaError::RuntimeError(msg));
+                }
                 if !module::is_builtin(&name) {
                     return Err(LuaError::RuntimeError(format!(
                         "unknown module `{name}`; available: {}",

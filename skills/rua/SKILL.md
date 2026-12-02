@@ -413,6 +413,7 @@ require("<name>")                        -- once `ext` is registered, auto-loads
   the module registers at first require, not at startup. `rua run/ls/add`
   re-root the cwd at `rua.lua`; `rua lua` keeps the caller's cwd.
   `rua.lua` runs synchronously before the scheduler starts (so `project.threads(n)` can size it) — async calls at manifest top level fail. Bare `rua lua` scripts take the same setting from a header line `--@rua threads=n` in the first comment block; everything else keeps the CPU-count default.
+- **trimmed builds**: `require` of a built-in whose feature is off (e.g. `cache` at default features) raises `module `cache` is a built-in module but is not compiled into this build; rebuild with --features cache` instead of falling to the file searchers (the script dir is first in `package.path`, so a same-named file used to re-require itself to C stack overflow). Same text from `project.dep`, `rua add`, `ext.register`. Name→feature: tar/zip→archive, tcp/udp→socket, mqtt→mq; others same as the module name.
 - **mqtt**: payload is UTF-8 text — non-UTF-8 bytes become U+FFFD. `init`
   must run before `connect`. The event loop auto-reconnects every 2s:
   connection failures go to `rt.on_error` (source "mqtt") and `publish`

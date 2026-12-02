@@ -9,7 +9,7 @@
 cargo build
 
 # 运行脚本: rua lua, default feature (std + rt) 下的内置模块可用
-cargo run -- lua examples/cache.lua
+cargo run -- lua examples/task.lua
 
 # 全量构建用 --all-features; 也可按目录裁剪: --features db,mq / archive / http / socket / cache ...
 cargo run --all-features -- lua examples/tar.lua
@@ -66,7 +66,7 @@ rua init [--full]   # 已自行建好目录并进入时: 在当前空目录生�
 | `project` | 始终 | 项目清单：`project.dep(name)` 声明依赖、`project.task(name, fn, desc?)` 声明任务（配合 `rua new / add / run / ls`） |
 | `chan` | `std` | 有界队列：`chan.new(capacity?)`，`:send` / `:recv` / `:close`（跨 handler 的生产者/消费者） |
 
-> feature 即 `src/module/` 下的目录：`std`（默认）、`rt`（默认）、`archive`、`http`、`socket`、`mq`、`cache`；`redis` 包含 `cache` 并带入 redis 后端（未开 `redis` 时 `cache.use` 不存在）；`db` 是 mysql + pgsql + sqlite 的 umbrella，三个驱动也可各自单独开（`--features sqlite`）。default = `std` + `rt`，全量用 `--all-features`。
+> feature 即 `src/module/` 下的目录：`std`（默认）、`rt`（默认）、`archive`、`http`、`socket`、`mq`、`cache`；`redis` 包含 `cache` 并带入 redis 后端（未开 `redis` 时 `cache.use` 不存在）；`db` 是 mysql + pgsql + sqlite 的 umbrella，三个驱动也可各自单独开（`--features sqlite`）。default = `std` + `rt`，全量用 `--all-features`。未编译进的内置模块被 `require` 时直接报错并提示对应 feature（如 `module `cache` is a built-in module but is not compiled into this build; rebuild with --features cache`）；名字→feature：`tar`/`zip`→`archive`、`tcp`/`udp`→`socket`、`mqtt`→`mq`，其余同名。
 
 各模块完整用法见 [`examples/`](examples/)，每个模块一个可执行示例：
 
@@ -144,7 +144,7 @@ impl LuaModule for MyModule {
 ```
 
 2. 该模块的第三方依赖在 `Cargo.toml` 标记 `optional = true`，并挂到目录 feature 上（`xxx = ["dep:yyy", ...]`）。
-3. 在 `src/module/mod.rs` 添加带 `#[cfg(feature = "...")]` 的 `use`，类型加入 `BUILTIN` 表（同样带 cfg），名字加入 `ALL`。
+3. 在 `src/module/mod.rs` 添加带 `#[cfg(feature = "...")]` 的 `use`，类型加入 `BUILTIN` 表（同样带 cfg），名字加入 `ALL`；名字与 feature 不同的（如 `tar`→`archive`）同时在 `MODULE_FEATURE` 补一行（未编译进时的报错提示用）。
 4. 在 `examples/` 添加用法示例。
 
 ### 设计规范（强制）

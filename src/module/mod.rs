@@ -1,4 +1,4 @@
-use mlua::prelude::Lua;
+use mlua::prelude::{Lua, LuaError, LuaTable};
 
 /// Lua模块统一 trait。
 ///
@@ -63,12 +63,20 @@ use self::std::{
     time::TimeModule, uri::UriModule,
 };
 
-/// 全部内置模块名 (与 feature 无关, 字母序); contract test 据此区分"未编译进本次构建"与"不存在"
-#[cfg(test)]
+/// 全部内置模块名 (与 feature 无关, 字母序): contract test 据此区分"未编译进本次构建"与"不存在"; 运行时据此为未编译进的模块挂 preload 报错钩子
 pub(crate) const ALL: &[&str] = &[
     "base64", "cache", "chan", "cmd", "config", "db", "env", "ext", "file", "geo", "hash", "hex",
     "http", "list", "log", "mq", "mqtt", "mysql", "path", "pgsql", "project", "random", "redis",
     "rt", "serde", "sqlite", "str", "tar", "task", "tcp", "time", "udp", "uri", "zip",
+];
+
+/// 名字与提供它的 Cargo feature 不同的内置模块 (其余 feature 与模块同名); 仅用于"未编译进"错误提示
+const MODULE_FEATURE: &[(&str, &str)] = &[
+    ("mqtt", "mq"),
+    ("tar", "archive"),
+    ("tcp", "socket"),
+    ("udp", "socket"),
+    ("zip", "archive"),
 ];
 
 /// 内置模块表 (唯一来源): rua lua 按此全量注册, 项目模式按 project.dep 声明按名注册; 未启用的 feature 不在表里
@@ -154,6 +162,37 @@ pub fn is_builtin(name: &str) -> bool {
     BUILTIN.iter().any(|(n, _)| *n == name)
 }
 
+/// name 是内置模块但未编译进本次构建 (在 ALL 里、不在 BUILTIN 里) 时, 返回可直接报给脚本的错误文本
+pub fn missing_builtin(name: &str) -> Option<String> {
+    if is_builtin(name) || !ALL.contains(&name) {
+        return None;
+    }
+    let feature = MODULE_FEATURE
+        .iter()
+        .find(|(m, _)| *m == name)
+        .map_or(name, |(_, f)| *f);
+    Some(format!(
+        "module `{name}` is a built-in module but is not compiled into this build; rebuild with --features {feature}"
+    ))
+}
+
+/// 未编译进的内置模块挂到 package.preload 报错: 不挂则 require 落到文件搜索器, 而脚本目录排在
+/// package.path 首位, 同名文件 (如 examples/cache.lua) 会把正在运行的脚本当模块递归 require 到 C stack overflow
+pub fn reserve_missing(lua: &'static Lua) -> anyhow::Result<()> {
+    let preload: LuaTable = lua.globals().get::<LuaTable>("package")?.get("preload")?;
+    for name in ALL {
+        if let Some(msg) = missing_builtin(name) {
+            preload.set(
+                *name,
+                lua.create_function(move |_, (): ()| {
+                    Err::<(), _>(LuaError::RuntimeError(msg.clone()))
+                })?,
+            )?;
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 pub(crate) mod testing {
     use mlua::prelude::*;
@@ -192,5 +231,27 @@ mod test {
             feature = "sqlite"
         ))]
         assert_eq!(ALL.len(), BUILTIN.len(), "ALL has stale names");
+    }
+
+    /// 未编译进的内置模块: require 直接报可读错误, 不落到文件搜索器 (全量 feature 下无缺失模块, 无事可测)
+    #[test]
+    fn missing_builtin_require_errors_clearly() {
+        use mlua::prelude::*;
+        let Some(name) = ALL.iter().find(|n| !super::is_builtin(n)) else {
+            return;
+        };
+        let lua: &'static Lua = Box::leak(Box::new(Lua::new()));
+        super::reserve_missing(lua).unwrap();
+        let msg = lua
+            .load(format!("require('{name}')"))
+            .exec()
+            .unwrap_err()
+            .to_string();
+        assert!(
+            msg.contains("is a built-in module but is not compiled into this build"),
+            "{msg}"
+        );
+        assert!(msg.contains("rebuild with --features "), "{msg}");
+        assert!(!msg.contains("stack overflow"), "{msg}");
     }
 }

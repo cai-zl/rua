@@ -46,6 +46,7 @@ impl Context {
 
     async fn run(&self, script: &Path, args: &[String]) -> anyhow::Result<()> {
         module::register_module(self.lua)?;
+        module::reserve_missing(self.lua)?;
         // 脚本参数: arg[0] 为脚本路径(命令行原样), arg[1..] 为命令行参数
         let arg = self.lua.create_table()?;
         arg.set(0, script.to_string_lossy().to_string())?;
