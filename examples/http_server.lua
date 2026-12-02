@@ -1,5 +1,6 @@
 -- 内嵌 HTTP 服务端示例: 路由 / 路径参数 / 鉴权 / query 解析 / 异步 handler / 文件下载 / 静态托管
 -- 运行: cargo run --features http -- lua examples/http_server.lua  (监听 http://127.0.0.1:8080, Ctrl-C 退出)
+-- 须在仓库根目录运行: static_dir 与 /dl 的路径相对当前工作目录, 其它目录下启动会报 "static_dir is not a directory: ./examples"
 local http = require("http")
 local serde = require("serde")
 local uri = require("uri")
