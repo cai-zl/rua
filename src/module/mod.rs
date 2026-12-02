@@ -35,7 +35,9 @@ pub(crate) mod std;
 #[cfg(feature = "archive")]
 use self::archive::archive::ArchiveModule;
 #[cfg(feature = "cache")]
-use self::cache::{cache::CacheModule, redis::RedisModule};
+use self::cache::cache::CacheModule;
+#[cfg(feature = "redis")]
+use self::cache::redis::RedisModule;
 #[cfg(any(feature = "mysql", feature = "pgsql", feature = "sqlite"))]
 use self::db::db::DbModule;
 #[cfg(feature = "mysql")]
@@ -85,7 +87,7 @@ pub(crate) const BUILTIN: &[(&str, fn(&'static Lua) -> anyhow::Result<()>)] = &[
     (PgSqlModule::NAME, PgSqlModule::registry),
     #[cfg(feature = "sqlite")]
     (SqliteModule::NAME, SqliteModule::registry),
-    #[cfg(feature = "cache")]
+    #[cfg(feature = "redis")]
     (RedisModule::NAME, RedisModule::registry),
     #[cfg(feature = "std")]
     (SerdeModule::NAME, SerdeModule::registry),
@@ -177,6 +179,7 @@ mod test {
         #[cfg(all(
             feature = "archive",
             feature = "cache",
+            feature = "redis",
             feature = "mq",
             feature = "http",
             feature = "socket",

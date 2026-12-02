@@ -4,11 +4,23 @@ use mlua::prelude::*;
 use tokio::sync::RwLock;
 
 use crate::module::LuaModule;
+#[cfg(feature = "redis")]
 use crate::module::cache::redis::{self, RedisState};
+
+/// cache.set / redis.set 共用的 TTL 校验
+pub(crate) fn check_ttl(ttl_ms: Option<u64>) -> LuaResult<()> {
+    if ttl_ms == Some(0) {
+        return Err(LuaError::RuntimeError(
+            "ttl must be greater than 0".to_string(),
+        ));
+    }
+    Ok(())
+}
 
 pub enum Backend {
     Local(LuaTable),
     /// 共享 redis 模块的状态; connect/close 都由 redis 模块管, cache 不自建连接
+    #[cfg(feature = "redis")]
     Redis(RedisState),
 }
 
@@ -47,38 +59,42 @@ impl LuaModule for CacheModule {
     fn registry(lua: &'static Lua) -> anyhow::Result<()> {
         let module = Arc::new(CacheModule::new(lua));
         let api = lua.create_table()?;
-        // use(redis): 把底层换成 redis 模块的共享连接 (必须已 connect); 绑定后永不回退本地
-        let m = module.clone();
-        api.set(
-            "use",
-            lua.create_async_function(move |lua, module: LuaTable| {
-                let m = m.clone();
-                async move {
-                    redis::expect_module(&lua, &module)?;
-                    let state = redis::state(&lua)?;
-                    // 未连接就拒绝: 用 redis 时连接缺失一律报错, 绝不回退本地
-                    if state.read().await.is_none() {
-                        return Err(LuaError::RuntimeError("redis not connected".to_string()));
+        #[cfg(feature = "redis")]
+        {
+            // use(redis): 把底层换成 redis 模块的共享连接 (必须已 connect); 绑定后永不回退本地
+            let m = module.clone();
+            api.set(
+                "use",
+                lua.create_async_function(move |lua, module: LuaTable| {
+                    let m = m.clone();
+                    async move {
+                        redis::expect_module(&lua, &module)?;
+                        let state = redis::state(&lua)?;
+                        // 未连接就拒绝: 用 redis 时连接缺失一律报错, 绝不回退本地
+                        if state.read().await.is_none() {
+                            return Err(LuaError::RuntimeError("redis not connected".to_string()));
+                        }
+                        // 切换存储: 原本地条目不再可见 (不迁移)
+                        *m.inner.write().await = Backend::Redis(state);
+                        Ok(())
                     }
-                    // 切换存储: 原本地条目不再可见 (不迁移)
-                    *m.inner.write().await = Backend::Redis(state);
-                    Ok(())
-                }
-            })?,
-        )?;
+                })?,
+            )?;
+        }
         let m = module.clone();
         api.set(
             "get",
-            lua.create_async_function(move |lua, k: String| {
+            lua.create_async_function(move |_lua, k: String| {
                 let m = m.clone();
                 async move {
                     let mut guard = m.inner.write().await;
                     match &mut *guard {
                         Backend::Local(cache) => Self::get_entry(cache, &k),
+                        #[cfg(feature = "redis")]
                         Backend::Redis(c) => {
                             let c = redis::conn(c).await?;
                             drop(guard);
-                            c.get(&lua, &k).await
+                            c.get(&_lua, &k).await
                         }
                     }
                 }
@@ -91,7 +107,7 @@ impl LuaModule for CacheModule {
                 move |lua, (k, v, ttl_ms): (String, LuaValue, Option<u64>)| {
                     let m = m.clone();
                     async move {
-                        redis::check_ttl(ttl_ms)?;
+                        check_ttl(ttl_ms)?;
                         let mut guard = m.inner.write().await;
                         match &mut *guard {
                             Backend::Local(cache) => {
@@ -103,6 +119,7 @@ impl LuaModule for CacheModule {
                                 }
                                 cache.set(k, entry)
                             }
+                            #[cfg(feature = "redis")]
                             Backend::Redis(c) => {
                                 let c = redis::conn(c).await?;
                                 drop(guard);
@@ -122,6 +139,7 @@ impl LuaModule for CacheModule {
                     let mut guard = m.inner.write().await;
                     match &mut *guard {
                         Backend::Local(cache) => cache.set(k, LuaNil),
+                        #[cfg(feature = "redis")]
                         Backend::Redis(c) => {
                             let c = redis::conn(c).await?;
                             drop(guard);
@@ -140,6 +158,7 @@ impl LuaModule for CacheModule {
                     let mut guard = m.inner.write().await;
                     match &mut *guard {
                         Backend::Local(cache) => Ok(Self::get_entry(cache, &k)?.is_some()),
+                        #[cfg(feature = "redis")]
                         Backend::Redis(c) => {
                             let c = redis::conn(c).await?;
                             drop(guard);
@@ -171,6 +190,7 @@ impl LuaModule for CacheModule {
                             }
                             Ok(result)
                         }
+                        #[cfg(feature = "redis")]
                         Backend::Redis(c) => {
                             let c = redis::conn(c).await?;
                             drop(guard);
@@ -198,6 +218,7 @@ impl LuaModule for CacheModule {
                             }
                             Ok(n)
                         }
+                        #[cfg(feature = "redis")]
                         Backend::Redis(c) => {
                             let c = redis::conn(c).await?;
                             drop(guard);
@@ -219,6 +240,7 @@ impl LuaModule for CacheModule {
                             *cache = lua.create_table()?;
                             Ok(())
                         }
+                        #[cfg(feature = "redis")]
                         Backend::Redis(c) => {
                             let c = redis::conn(c).await?;
                             drop(guard);
@@ -235,9 +257,10 @@ impl LuaModule for CacheModule {
 
 #[cfg(test)]
 mod test {
-
+    #[cfg(feature = "redis")]
     use crate::module::LuaModule;
     use crate::module::cache::cache::CacheModule;
+    #[cfg(feature = "redis")]
     use crate::module::cache::redis::RedisModule;
     use crate::module::testing;
 
@@ -287,6 +310,7 @@ mod test {
         assert!(err.to_string().contains("ttl must be greater than 0"));
     }
 
+    #[cfg(feature = "redis")]
     #[tokio::test]
     async fn use_requires_connected_redis() {
         let lua = testing::lua_with::<CacheModule>();

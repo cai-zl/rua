@@ -46,7 +46,7 @@ rua init [--full]   # 已自行建好目录并进入时: 在当前空目录生�
 | `db` | `db` | 与具体数据库无关的入口：`db.use(require("mysql" / "sqlite" / "pgsql"))` 绑定一个已连接的后端，之后 db.query / execute / insert / transaction 与后端同名同参（绑定后永不回退，后端 close 后 db.* 直接报错） |
 | `sqlite` | `db` | sqlx 连接池：与 mysql 同名同参（insert 返回 last_insert_rowid），URL 形如 `sqlite://路径`（`?mode=rwc` 创建）或 `sqlite::memory:`，无需服务 |
 | `pgsql` | `db` | sqlx 连接池：与 mysql 同名同参，`?` 占位符内部转 `$1..$n`（字符串参数进 jsonb 等列要显式 `?::jsonb`）；insert 返回 nil，要主键用 `query("insert ... returning id")` |
-| `redis` | `cache` | redis 客户端：与 `cache` 同名同参的 get / set / del / has / keys / len / clear（值为 JSON 编码，table 也可存），connect(url, prefix?) / close，断线自动重连；可单独使用，也可作为 `cache` 的后端（`cache.use(redis)`，需已连接；未连接/断线时报错，不回退本地） |
+| `redis` | `redis`（含 `cache`） | redis 客户端：与 `cache` 同名同参的 get / set / del / has / keys / len / clear（值为 JSON 编码，table 也可存），connect(url, prefix?) / close，断线自动重连；可单独使用，也可作为 `cache` 的后端（`cache.use(redis)`，需已连接；未连接/断线时报错，不回退本地） |
 | `geo` | `std` | 地理计算：geodesic 距离、方位角、目的地坐标 |
 | `log` | `std` | 带本地时间戳的彩色日志：trace / debug / info / warn / error，任意个数、类型参数（table 输出 JSON）；`set_level` / `get_level` 级别过滤；`set_file` 同时追加到文件；`set_time_format` 时间格式（默认 `yyyy-MM-dd HH:mm:ss`）；`log.new(name)` 带前缀、可独立设级别的 logger |
 | `serde` | `std` | table ↔ JSON / XML / TOML / YAML（XML：`@key` 属性、`#text` 文本、数组为重复元素）：to_json / from_json / to_xml / from_xml / to_toml / from_toml / to_yaml / from_yaml；`is_json / is_toml / is_yaml / is_xml(s)` 校验字符串是否为合法文档（返回 `ok, err?`，非法附解析器错误原因）；`null` 为 JSON null 标记值（不等于 nil） |
@@ -65,7 +65,7 @@ rua init [--full]   # 已自行建好目录并进入时: 在当前空目录生�
 | `project` | 始终 | 项目清单：`project.dep(name)` 声明依赖、`project.task(name, fn, desc?)` 声明任务（配合 `rua new / add / run / ls`） |
 | `chan` | `std` | 有界队列：`chan.new(capacity?)`，`:send` / `:recv` / `:close`（跨 handler 的生产者/消费者） |
 
-> feature 即 `src/module/` 下的目录：`std`（默认）、`rt`（默认）、`archive`、`http`、`socket`、`mq`、`cache`；`db` 是 mysql + pgsql + sqlite 的 umbrella，三个驱动也可各自单独开（`--features sqlite`）。default = `std` + `rt`，全量用 `--all-features`。
+> feature 即 `src/module/` 下的目录：`std`（默认）、`rt`（默认）、`archive`、`http`、`socket`、`mq`、`cache`；`redis` 包含 `cache` 并带入 redis 后端（未开 `redis` 时 `cache.use` 不存在）；`db` 是 mysql + pgsql + sqlite 的 umbrella，三个驱动也可各自单独开（`--features sqlite`）。default = `std` + `rt`，全量用 `--all-features`。
 
 各模块完整用法见 [`examples/`](examples/)，每个模块一个可执行示例：
 

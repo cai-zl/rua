@@ -9,6 +9,7 @@ use tokio::sync::RwLock;
 
 use crate::core::state::RuntimeState;
 use crate::module::LuaModule;
+use crate::module::cache::cache::check_ttl;
 
 /// key 前缀默认值: keys/len/clear 只作用于该前缀, 不碰同库其它 key
 pub(crate) const DEFAULT_PREFIX: &str = "rua:";
@@ -22,16 +23,6 @@ pub(crate) struct RedisConn {
 
 fn rt(e: redis::RedisError) -> LuaError {
     LuaError::RuntimeError(e.to_string())
-}
-
-/// 与 cache.set 共用的 TTL 校验
-pub(crate) fn check_ttl(ttl_ms: Option<u64>) -> LuaResult<()> {
-    if ttl_ms == Some(0) {
-        return Err(LuaError::RuntimeError(
-            "ttl must be greater than 0".to_string(),
-        ));
-    }
-    Ok(())
 }
 
 /// 值按 JSON 存: table/number/string/bool 都能往返; 函数/userdata 序列化失败
