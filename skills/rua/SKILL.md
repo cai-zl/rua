@@ -227,20 +227,33 @@ local f = http.multipart(); f:text(k, v); f:file(k, path); f:send(url)
 http.download(url, dest)                     -- streams to file
 -- response: { status_code, status_msg, text, bytes, headers = { lowercase_name = {v1, v2} } }
 --   text = UTF-8 (lossy), bytes = raw body
-local r = http.router()                      -- route builder: r:get/post/put/patch/delete/head/all(path, fn)
+local r = http.router()                      -- route builder: r:get/post/put/patch/delete/head/all(path, fn[, schema])
 r:get("/users/{id}", function(req) return "user " .. req.params.id end)  -- {*rest} = multi-segment tail (last only)
 r:post("/users", function(req)
     return { status = 201, headers = { ["content-type"] = "application/json" }, body = "..." }
 end)
+http.json({ ok = true }, 201, { location = "/users/1" })   -- -> { status, headers = { ["content-type"] = "application/json", ... }, body = JSON }
+r:get("/search", function(req) return http.json(req.query) end, {  -- 3rd arg = schema { params/query/body = { field = rule } }
+    query = { q = { type = "string", min_len = 1 }, page = { type = "integer", optional = true, default = 1, min = 1 } },
+})
+-- rule = 'integer' shorthand (required, no constraints) | { type = "string"|"integer"|"number"|"boolean"|"table"|"array"|"any",
+--   optional = true, default = v (implies optional), enum = {...}, min/max, min_len/max_len (string: UTF-8 bytes; array),
+--   pattern = "Lua pattern", fields = { nested rules } (type table), items = rule (type array); params/query rules cannot use type table
+-- validation runs inside the middleware chain (after r:use short-circuits, before handler);
+-- failure -> 400 {"message":"invalid request","errors":{field = msg}} without calling the handler
+r:add({ method = "put", path = "/x", handler = fn })       -- register one route table (same fields as inline + params/query/body)
+r:mount("handlers")                                        -- mount a dir recursively: each .lua file returns the route table above
+                                                           -- (r:mount("h/x.lua") single file; `_`/`.`-prefixed entries skipped); mixes with inline
 r:use(function(req, next)               -- middleware (onion, registration order); router routes only; mechanism only
     local res = next(req)               -- -> { status, headers, body } (string handler -> 200 text/plain, nil -> 404)
     res.headers = res.headers or {}; res.headers["x-request-id"] = id; return res   -- mutate req/res; return own table to short-circuit
 end)
 local srv = http.serve("127.0.0.1:8080", r, { static_dir = "dist", spa = true })
 srv:addr() srv:close()
--- req = { method, path, headers = { lowercase = value }, body,
---          params = { id = "42" } (percent-decoded; empty on catch-all) }
+-- req = { method, path, headers = { lowercase = value }, body (raw string; a table when a body schema is declared),
+--          params = { id = "42" } (percent-decoded; empty on catch-all), query = { name = "v" | {v1, v2} } (always parsed) }
 -- handler returns string (200 text/plain) | { status?, headers?, body? } | nil -> 404; error -> 500; >10 MB body -> 413
+-- schema failure -> 400 {"message":"invalid request","errors":{field=msg}} before the handler runs; converted values in req.params/query/body
 -- miss: route match first, then static files, then SPA index.html (GET/HEAD, no "." in last segment), else 404;
 --       registered path + wrong method -> 405; old form http.serve(addr, fn[, opts]) = single catch-all handler
 
@@ -455,7 +468,16 @@ require("<name>")                        -- once `ext` is registered, auto-loads
   wraps router routes only (not static files, SPA fallback, 404/405 or the
   old catch-all form); a middleware must return the table from next(req) or
   its own response — returning nil gives 404; a handler error raises out of
-  next(req) (wrap in pcall to recover), else 500.
+  next(req) (wrap in pcall to recover), else 500. Route schemas validate
+  after `r:use` middleware (innermost layer): a middleware short-circuit
+  (e.g. 401) skips validation, and next(req) exposes the 400 table with
+  `res.errors` for rewriting; handler-side auth therefore runs after
+  validation — use `r:use` for auth that must precede it. Declared fields
+  are required unless `optional`/`default`; the body must be a JSON object;
+  `pattern` is a Lua pattern and string lengths count UTF-8 bytes;
+  `r:mount` registers nothing when any file fails (all-or-nothing), skips
+  `_`/`.`-prefixed entries, and file names are unrelated to URLs (the path
+  lives in each file's route table).
 - **tcp/udp**: `tcp.listen` / `udp.bind` bind the address you pass — keep
   127.0.0.1 unless it must be reachable. Reads raise on `timeout_ms` (wrap in
   `pcall`) and `conn:read_line` drops a partial line received before a
@@ -491,7 +513,7 @@ require("<name>")                        -- once `ext` is registered, auto-loads
 
 ## Sources of truth
 
-The rua repo's `examples/<module>.lua` are runnable references per module;
+The rua repo's `examples/<feature>/<module>.lua` are runnable references per module;
 implementations live in `src/module/<feature>/<name>.rs` (directory = Cargo
 feature; `archive/tar.rs`, `archive/zip.rs`, `std/cmd.rs`, `http/client.rs`, `rt/rt.rs`, ...;
 `project.rs` sits directly under `src/module/`); Rust-side design rules in

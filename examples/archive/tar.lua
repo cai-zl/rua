@@ -1,7 +1,7 @@
 local tar = require("tar")
 
 -- 读取tar.gz文件 (zip 用 zip.lua, 句柄 API 一致: len/files/read_string/save/extract)
-local gz = tar.read_gz("examples/foo/foo.tar.gz1")
+local gz = tar.read_gz("examples/archive/foo/foo.tar.gz1")
 -- len = 条目个数
 print("gz len: " .. gz:len())
 local gz_files = gz:files()

@@ -13,7 +13,7 @@ end, 1000)
 -- 1000ms执行一次脚本
 -- 注: 这里的脚本路径是相对于rua命令的
 -- 注: 传路径的 schedule/execute/load_func 加载的是独立 chunk, 看不到本文件的 local; 要用上方的变量就传 function
-rt.schedule("./examples/context_script.lua", 1000)
+rt.schedule("./examples/rt/context_script.lua", 1000)
 
 -- 仅执行一次函数
 rt.execute(function()
@@ -21,11 +21,11 @@ rt.execute(function()
 end)
 
 -- 仅执行一次脚本
-rt.execute("./examples/context_script.lua")
+rt.execute("./examples/rt/context_script.lua")
 
 -- 将脚本加载成函数
 -- 注: 脚本必须返回函数
-local f = rt.load_func("./examples/context_script.lua")
+local f = rt.load_func("./examples/rt/context_script.lua")
 f()
 
 -- 注册后台错误钩子: task/schedule/mqtt/cmd 的后台失败会回调 handler(source, err)

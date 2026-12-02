@@ -31,7 +31,7 @@ print(data["headers"]["X-Token"])
 -- multipart表单
 local form = http.multipart()
 form:text("field", "value")
-form:file("file", "./examples/foo/foo.tar.gz1")
+form:file("file", "./examples/archive/foo/foo.tar.gz1")
 local res = form:send("https://httpbin.org/post")
 print(res.status_code)
 

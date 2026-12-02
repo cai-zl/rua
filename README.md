@@ -9,10 +9,10 @@
 cargo build
 
 # 运行脚本: rua lua, default feature (std + rt) 下的内置模块可用
-cargo run -- lua examples/task.lua
+cargo run -- lua examples/rt/task.lua
 
 # 全量构建用 --all-features; 也可按目录裁剪: --features db,mq / archive / http / socket / cache ...
-cargo run --all-features -- lua examples/tar.lua
+cargo run --all-features -- lua examples/archive/tar.lua
 ```
 
 项目模式（cargo/xmake 风格）：清单为项目根的 `rua.lua`，`project.dep` 声明依赖的内置模块（按需加载），`project.task` 声明任务，`project.threads(n)` 设置调度器线程数。
@@ -38,7 +38,7 @@ rua init [--full]   # 已自行建好目录并进入时: 在当前空目录生�
 | `file` | `std` | 文本与二进制读写（`read_bytes` / `write_bytes`）、元信息 `metadata`、读写删、目录操作 |
 | `tar` | `archive` | tar.gz 读取解包：`read_gz(path)` → 句柄 `:len()` / `:files()` / `:read_string(name)` / `:save(name, dest)` / `:extract(dir)`（与 `zip` 句柄同 API） |
 | `zip` | `archive` | zip 读取解包：`read(path)` → 句柄 API 与 `tar` 一致 |
-| `http` | `http` | GET（query 参数）/ POST(json/form) / multipart 表单 / 通用 request（自定义 method、query、headers、body）/ 流式下载；响应 `text`（UTF-8）与 `bytes`（二进制安全）；`router()` 按方法+路径注册路由（`r:get("/users/{id}", fn)`），`serve` 内嵌 HTTP 服务器（未命中路由回退 `static_dir` 静态托管与 SPA index，句柄 `srv:addr()` / `srv:close()`，单个 catch-all handler 旧写法仍可用，接收 webhook）；`r:use(fn)` 中间件 — 洋葱模型 `fn(req, next)`，注册顺序执行，`next(req)` 返回统一响应表，仅包裹已注册路由，只提供机制不含认证/日志等实现 |
+| `http` | `http` | GET（query 参数）/ POST(json/form) / multipart 表单 / 通用 request（自定义 method、query、headers、body）/ 流式下载；响应 `text`（UTF-8）与 `bytes`（二进制安全）；`router()` 按方法+路径注册路由（`r:get("/users/{id}", fn)`，第 3 参数声明式参数校验 `{ params, query, body }`：注册期检查 schema，请求期类型转换 + 约束检查，失败自动 400 JSON，handler 拿到转换后的 req.params / req.query / req.body）；handler 可内联，也可一个 handler 一个文件（文件 `return { method, path, handler, [schema] }`，`r:mount(dir)` 递归挂载、`r:add(route)` 逐个登记，与内联写法混用）；`http.json(data, status?, headers?)` 生成 JSON 响应；`serve` 内嵌 HTTP 服务器（未命中路由回退 `static_dir` 静态托管与 SPA index，句柄 `srv:addr()` / `srv:close()`，单个 catch-all handler 旧写法仍可用，接收 webhook）；`r:use(fn)` 中间件 — 洋葱模型 `fn(req, next)`，注册顺序执行，`next(req)` 返回统一响应表，仅包裹已注册路由，只提供机制不含认证/日志等实现 |
 | `tcp` | `socket` | TCP 客户端/服务端：`connect(addr, timeout_ms?)` → 连接句柄 `conn:read(n, timeout_ms?)` / `read_line(timeout_ms?)` / `read_exact(n, timeout_ms?)`（超时均可选，超时报错，对端关闭返回 nil）/ `write(data)` / `close()` / `peer_addr()`；`listen(addr, handler)` 后台 accept，`handler(conn)` 每连接一个协程、返回即关闭，句柄 `srv:addr()` / `srv:close()`；handler 报错走 `rt.on_error`（source `tcp`），脚本结束服务随之关闭 |
 | `udp` | `socket` | UDP：`bind(addr?)` → `s:send_to(data, addr)` / `s:recvfrom(size?, timeout_ms?)`（返回 `data, 对端地址`，size 默认 65535、更小时截断，超时报错）/ `s:local_addr()` / `s:close()` |
 | `mqtt` | `mq` | rumqttc 客户端：init（可选 QoS / TLS）/ connect / publish（qos / retain 选项）/ subscribe / unsubscribe / close，消息回调分发，断线自动重连（重连后按当前订阅集重新订阅） |
@@ -68,10 +68,10 @@ rua init [--full]   # 已自行建好目录并进入时: 在当前空目录生�
 
 > feature 即 `src/module/` 下的目录：`std`（默认）、`rt`（默认）、`archive`、`http`、`socket`、`mq`、`cache`；`redis` 包含 `cache` 并带入 redis 后端（未开 `redis` 时 `cache.use` 不存在）；`db` 是 mysql + pgsql + sqlite 的 umbrella，三个驱动也可各自单独开（`--features sqlite`）。default = `std` + `rt`，全量用 `--all-features`。未编译进的内置模块被 `require` 时直接报错并提示对应 feature（如 `module `cache` is a built-in module but is not compiled into this build; rebuild with --features cache`）；名字→feature：`tar`/`zip`→`archive`、`tcp`/`udp`→`socket`、`mqtt`→`mq`，其余同名。
 
-各模块完整用法见 [`examples/`](examples/)，每个模块一个可执行示例：
+各模块完整用法见 [`examples/`](examples/)，按 feature 分目录（`std/` `rt/` `archive/` `http/` `socket/` `mq/` `db/` `cache/`，顶层留 feature-less 的 `project.lua`），每个模块一个可执行示例：
 
 ```bash
-cargo run -- examples/cache.lua
+cargo run -- examples/cache/cache.lua
 ```
 
 > mqtt / mysql / pgsql / redis 示例需要对应的在线服务。
@@ -145,7 +145,7 @@ impl LuaModule for MyModule {
 
 2. 该模块的第三方依赖在 `Cargo.toml` 标记 `optional = true`，并挂到目录 feature 上（`xxx = ["dep:yyy", ...]`）。
 3. 在 `src/module/mod.rs` 添加带 `#[cfg(feature = "...")]` 的 `use`，类型加入 `BUILTIN` 表（同样带 cfg），名字加入 `ALL`；名字与 feature 不同的（如 `tar`→`archive`）同时在 `MODULE_FEATURE` 补一行（未编译进时的报错提示用）。
-4. 在 `examples/` 添加用法示例。
+4. 在 `examples/<feature>/` 添加用法示例（feature 目录与 `src/module/` 对应）。
 
 ### 设计规范（强制）
 
