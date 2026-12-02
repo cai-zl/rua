@@ -29,6 +29,11 @@ impl StrModule {
         Ok(s.ends_with(&suffix))
     }
 
+    /// 纯文本子串判断 (非模式); sub 为空恒为 true
+    fn contains(_lua: &Lua, (s, sub): (String, String)) -> mlua::Result<bool> {
+        Ok(s.contains(&sub))
+    }
+
     /// 全部替换 (纯文本, 非模式); from 为空报错
     fn replace(_: &Lua, (s, from, to): (String, String, String)) -> mlua::Result<String> {
         if from.is_empty() {
@@ -51,6 +56,7 @@ impl LuaModule for StrModule {
         module.set("trim_end", lua.create_function(Self::trim_end)?)?;
         module.set("starts_with", lua.create_function(Self::starts_with)?)?;
         module.set("ends_with", lua.create_function(Self::ends_with)?)?;
+        module.set("contains", lua.create_function(Self::contains)?)?;
         module.set("replace", lua.create_function(Self::replace)?)?;
         lua.register_module(Self::NAME, module)?;
         Ok(())
@@ -75,6 +81,13 @@ mod test {
         assert(str.starts_with('hello.lua', 'hello') == true)
         assert(str.ends_with('hello.lua', '.lua') == true)
         assert(str.starts_with('hello.lua', '.lua') == false)
+        -- contains 为纯文本子串判断 (非模式), sub 为空恒为 true
+        assert(str.contains('hello.lua', 'lo.l') == true)
+        assert(str.contains('hello.lua', 'xyz') == false)
+        assert(str.contains('100%', '%') == true)
+        assert(str.contains('你好, 世界', '好, 世') == true)
+        assert(str.contains('abc', '') == true)
+        assert(str.contains('', 'a') == false)
         local arr = str.split('1,2,3', ',')
         assert(#arr == 3 and arr[2] == '2')
         -- replace 为纯文本全部替换, from 为空报错

@@ -326,7 +326,7 @@ config.get("a.b", default?)           -- dotted lookup on the current config; de
 
 local str = require("str")
 str.split(s, pat) str.trim(s) str.trim_start(s) str.trim_end(s)
-str.starts_with(s, prefix) str.ends_with(s, suffix)
+str.starts_with(s, prefix) str.ends_with(s, suffix) str.contains(s, sub)  -- plain text, not a Lua pattern; empty sub -> true
 str.replace(s, from, to)   -- plain-text replace-all (empty from raises)
 
 local list = require("list")
