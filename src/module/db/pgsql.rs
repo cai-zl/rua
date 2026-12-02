@@ -10,7 +10,7 @@ use tokio::sync::RwLock;
 use crate::module::LuaModule;
 use crate::module::db::db::{self, DbState, Driver};
 
-pub struct PgSqlModule;
+pub struct PgsqlModule;
 
 /// 单个 Lua 值绑定到查询; sqlx 的 Encode/Type 按驱动实现, 无法跨驱动泛型
 /// 整数在 i32 范围内绑成 INT4 (INT4 参数可隐式提升到 INT8, 反之不行)
@@ -340,7 +340,7 @@ mod test {
     }
 }
 
-impl LuaModule for PgSqlModule {
+impl LuaModule for PgsqlModule {
     const NAME: &'static str = <Postgres as Driver>::NAME;
 
     fn registry(lua: &'static Lua) -> anyhow::Result<()> {

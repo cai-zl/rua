@@ -9,7 +9,7 @@ use reqwest::{Client, Response, multipart::Form};
 use tokio::fs;
 use tokio::io::AsyncWriteExt;
 
-use super::HttpModule;
+use super::http::HttpModule;
 
 /// 上限避免 get/post_json/request 把超大响应整体读进内存导致 OOM (download 本身流式, 不受限)
 const MAX_RESPONSE_BYTES: usize = 10 * 1024 * 1024;

@@ -585,7 +585,7 @@ mod test {
     #[cfg(feature = "mysql")]
     use crate::module::LuaModule;
     #[cfg(feature = "mysql")]
-    use crate::module::db::mysql::MySqlModule;
+    use crate::module::db::mysql::MysqlModule;
     use crate::module::testing::lua_with;
 
     #[test]
@@ -659,7 +659,7 @@ mod test {
     #[tokio::test]
     async fn db_use_requires_connected_backend_test() {
         let lua = lua_with::<DbModule>();
-        MySqlModule::registry(lua).unwrap();
+        MysqlModule::registry(lua).unwrap();
         let e = lua
             .load("require('db').use(require('mysql'))")
             .exec_async()

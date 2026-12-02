@@ -2,7 +2,7 @@
 name: rua
 description: >
   Building and running scripted projects with the `rua` runtime — a single
-  self-contained Lua 5.4 binary with 33 built-in modules (file/archive, http,
+  self-contained Lua 5.4 binary with 34 built-in modules (file/tar/zip, http,
   mysql/db/sqlite/pgsql, redis, mqtt + mq facade, task scheduling incl. cron, json/xml/toml/yaml, channels, an
   embedded http server, ...) plus cargo-style project
   tasks (`rua new/run/add/ls`, manifest `rua.lua`). Nothing else to install:
@@ -14,8 +14,8 @@ argument-hint: "[lua <script.lua> [args...] | run <task> [args...]] "
 
 # Building projects with rua
 
-`rua` is one self-contained binary: Lua 5.4 plus 24 built-in modules
-(filesystem, archive, HTTP client + server, MySQL, MQTT (+ mq facade), task scheduling
+`rua` is one self-contained binary: Lua 5.4 plus 34 built-in modules
+(filesystem, tar/zip archives, HTTP client + server, MySQL, MQTT (+ mq facade), task scheduling
 incl. cron, JSON/XML/TOML/YAML, channels, geo, logging) compiled in. Assume `rua` is already installed and on `PATH`
 (otherwise substitute the full path to the binary in the commands below).
 
@@ -142,7 +142,7 @@ rua run                # project default task (cwd anywhere inside the project)
 - **KV: reach for `cache` first** — process-local, no service needed. Keep those calls and switch an existing script to redis with `cache.use(redis)` (needs a connected `redis`); `require("redis")` also works standalone (same 7 functions, JSON values).
 - **Env pairs** `env.get` / `env.set`; exit-wait is
   `rt.wait_ctrl_c()`, exit-with-code is `rt.exit(code)`.
-- **`len` means count** everywhere (cache/list `len`, archive `:len` — entry
+- **`len` means count** everywhere (cache/list `len`, tar/zip `:len` — entry
   count, never bytes).
 - **Return contract in loops**: handler returning `false` ends the loop;
   `true`/`nil` continues; a raised error is reported and the loop continues.
@@ -212,8 +212,8 @@ file.read_dir(p) file.copy(from, to) file.rename(from, to)
 file.read_bytes(p) file.write_bytes(p, bytes)   -- binary-safe byte strings
 file.metadata(p)  -- { size, is_file, is_dir, modified_ms }; raises if missing
 
-local archive = require("archive")
-local a = archive.read_tar_gz(p)   -- or archive.read_zip(p)
+local tar = require("tar")
+local a = tar.read_gz(p)   -- or require("zip").read(p)
 a:len() a:files()                  -- len = entry count
 a:read_string(name) a:save(name, dest_path) a:extract(dir)
 
@@ -458,7 +458,7 @@ require("<name>")                        -- once `ext` is registered, auto-loads
   `is_yaml` / `from_yaml`.
 - **cron**: local wall-clock time; a slot missed while the handler was busy
   is not replayed.
-- **archive**: `:len()`/`:files()`/`:save()`/`:read_string()` re-scan the
+- **tar/zip**: `:len()`/`:files()`/`:save()`/`:read_string()` re-scan the
   archive per call — fine for a few members, O(n²) over a big package (use
   `:extract` once instead).
 - **cmd.run vs cmd.exec**: `run` streams output live (build-style tasks,
@@ -478,7 +478,7 @@ require("<name>")                        -- once `ext` is registered, auto-loads
 
 The rua repo's `examples/<module>.lua` are runnable references per module;
 implementations live in `src/module/<feature>/<name>.rs` (directory = Cargo
-feature; `archive/archive.rs`, `std/cmd.rs`, `http/client.rs`, `rt/rt.rs`, ...;
+feature; `archive/tar.rs`, `archive/zip.rs`, `std/cmd.rs`, `http/client.rs`, `rt/rt.rs`, ...;
 `project.rs` sits directly under `src/module/`); Rust-side design rules in
 `AGENTS.md`. When a script behaves differently from this reference, read the
 matching module source.

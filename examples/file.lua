@@ -44,7 +44,7 @@ end
 file.create_dir_all("bar/foo/d")
 file.remove_dir_all("bar")
 
--- tar.gz / zip 读写解包见 archive.lua
+-- tar.gz / zip 读取解包见 tar.lua / zip.lua
 
 -- 追加写入
 file.append_string("foo.txt", "foo")

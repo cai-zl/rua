@@ -12,7 +12,7 @@ cargo build
 cargo run -- lua examples/cache.lua
 
 # 全量构建用 --all-features; 也可按目录裁剪: --features db,mq / archive / http / socket / cache ...
-cargo run --all-features -- lua examples/archive.lua
+cargo run --all-features -- lua examples/tar.lua
 ```
 
 项目模式（cargo/xmake 风格）：清单为项目根的 `rua.lua`，`project.dep` 声明依赖的内置模块（按需加载），`project.task` 声明任务。
@@ -36,7 +36,8 @@ rua init [--full]   # 已自行建好目录并进入时: 在当前空目录生�
 | `rt` | `rt` | 定时执行 `schedule`（返回句柄 `:stop()`，可选超时）、单次执行脚本/函数 `execute`、加载脚本为函数、后台错误钩子 `on_error`、等待 Ctrl+C（`wait_ctrl_c`）、并发执行 `spawn`（后台执行函数，句柄 `:wait` / `:stop`）、退出前钩子 `on_shutdown`、优雅退出 `exit`（可带退出码）、休眠 `sleep`（毫秒，异步） |
 | `cmd` | `std` | 外部进程：`exec`（等待并捕获输出）、`run`（等待并实时透传输出）、`output`（返回 code / stdout / stderr，非零不报错）、`spawn`（后台执行，返回句柄 `pid / wait / kill / exit_code`）；`cmd.new(prog)` 构造器：`arg / args / cwd / env` + `exec / run / spawn / output` |
 | `file` | `std` | 文本与二进制读写（`read_bytes` / `write_bytes`）、元信息 `metadata`、读写删、目录操作 |
-| `archive` | `archive` | tar.gz / zip 读取解包：`read_tar_gz` / `read_zip`，单文件提取与整体解压 |
+| `tar` | `archive` | tar.gz 读取解包：`read_gz(path)` → 句柄 `:len()` / `:files()` / `:read_string(name)` / `:save(name, dest)` / `:extract(dir)`（与 `zip` 句柄同 API） |
+| `zip` | `archive` | zip 读取解包：`read(path)` → 句柄 API 与 `tar` 一致 |
 | `http` | `http` | GET（query 参数）/ POST(json/form) / multipart 表单 / 通用 request（自定义 method、query、headers、body）/ 流式下载；响应 `text`（UTF-8）与 `bytes`（二进制安全）；`router()` 按方法+路径注册路由（`r:get("/users/{id}", fn)`），`serve` 内嵌 HTTP 服务器（未命中路由回退 `static_dir` 静态托管与 SPA index，句柄 `srv:addr()` / `srv:close()`，单个 catch-all handler 旧写法仍可用，接收 webhook） |
 | `tcp` | `socket` | TCP 客户端/服务端：`connect(addr, timeout_ms?)` → 连接句柄 `conn:read(n, timeout_ms?)` / `read_line(timeout_ms?)` / `read_exact(n, timeout_ms?)`（超时均可选，超时报错，对端关闭返回 nil）/ `write(data)` / `close()` / `peer_addr()`；`listen(addr, handler)` 后台 accept，`handler(conn)` 每连接一个协程、返回即关闭，句柄 `srv:addr()` / `srv:close()`；handler 报错走 `rt.on_error`（source `tcp`），脚本结束服务随之关闭 |
 | `udp` | `socket` | UDP：`bind(addr?)` → `s:send_to(data, addr)` / `s:recvfrom(size?, timeout_ms?)`（返回 `data, 对端地址`，size 默认 65535、更小时截断，超时报错）/ `s:local_addr()` / `s:close()` |
@@ -126,6 +127,8 @@ Lua 代码沿用 Lua 通行风格，不另定规则：
 - 缩进 4 空格。
 
 ## 新增模块
+
+> 目录组织（完整规则见 `AGENTS.md`「Module Layout Rules」）：一个目录 = 一个 feature = 一个模块组；文件名 = require 名，一个文件一个模块，`mod.rs` 只放声明与组内共享 helper、不实现 `LuaModule`。三种形态按「脚本是否要在不改调用点的前提下切换实现」选：门面 + 后端（`cache`/`redis`、`db`/驱动、`mq`/`mqtt`，`facade.use(backend)`）；并列模块（`socket` → `tcp`/`udp`、`archive` → `tar`/`zip`、`std`、`rt`）；单模块多文件（`http`：`http.rs` 是唯一模块，`client.rs`/`server.rs` 只提供 `register`）。
 
 1. 在 `src/module/<目录>/` 下新建文件，实现 `LuaModule` trait（目录 = 一个 Cargo feature：`std` / `rt` / `archive` / `http` / `socket` / `mq` / `db` / `cache`）：
 

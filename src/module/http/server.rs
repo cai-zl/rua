@@ -17,7 +17,7 @@ use http_body_util::{BodyExt, Limited};
 use mlua::prelude::*;
 use tower_http::services::ServeDir;
 
-use super::HttpModule;
+use super::http::HttpModule;
 use crate::core::state::RuntimeState;
 
 /// serve 的请求体上限, 超限直接 413

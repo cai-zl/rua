@@ -33,7 +33,7 @@ pub(crate) mod socket;
 pub(crate) mod std;
 
 #[cfg(feature = "archive")]
-use self::archive::archive::ArchiveModule;
+use self::archive::{tar::TarModule, zip::ZipModule};
 #[cfg(feature = "cache")]
 use self::cache::cache::CacheModule;
 #[cfg(feature = "redis")]
@@ -41,13 +41,13 @@ use self::cache::redis::RedisModule;
 #[cfg(any(feature = "mysql", feature = "pgsql", feature = "sqlite"))]
 use self::db::db::DbModule;
 #[cfg(feature = "mysql")]
-use self::db::mysql::MySqlModule;
+use self::db::mysql::MysqlModule;
 #[cfg(feature = "pgsql")]
-use self::db::pgsql::PgSqlModule;
+use self::db::pgsql::PgsqlModule;
 #[cfg(feature = "sqlite")]
 use self::db::sqlite::SqliteModule;
 #[cfg(feature = "http")]
-use self::http::HttpModule;
+use self::http::http::HttpModule;
 #[cfg(feature = "mq")]
 use self::mq::{mq::MqModule, mqtt::MqttModule};
 use self::project::ProjectModule;
@@ -66,9 +66,9 @@ use self::std::{
 /// 全部内置模块名 (与 feature 无关, 字母序); contract test 据此区分"未编译进本次构建"与"不存在"
 #[cfg(test)]
 pub(crate) const ALL: &[&str] = &[
-    "archive", "base64", "cache", "chan", "cmd", "config", "db", "env", "ext", "file", "geo",
-    "hash", "hex", "http", "list", "log", "mq", "mqtt", "mysql", "path", "pgsql", "project",
-    "random", "redis", "rt", "serde", "sqlite", "str", "task", "tcp", "time", "udp", "uri",
+    "base64", "cache", "chan", "cmd", "config", "db", "env", "ext", "file", "geo", "hash", "hex",
+    "http", "list", "log", "mq", "mqtt", "mysql", "path", "pgsql", "project", "random", "redis",
+    "rt", "serde", "sqlite", "str", "tar", "task", "tcp", "time", "udp", "uri", "zip",
 ];
 
 /// 内置模块表 (唯一来源): rua lua 按此全量注册, 项目模式按 project.dep 声明按名注册; 未启用的 feature 不在表里
@@ -80,11 +80,11 @@ pub(crate) const BUILTIN: &[(&str, fn(&'static Lua) -> anyhow::Result<()>)] = &[
     #[cfg(feature = "mq")]
     (MqModule::NAME, MqModule::registry),
     #[cfg(feature = "mysql")]
-    (MySqlModule::NAME, MySqlModule::registry),
+    (MysqlModule::NAME, MysqlModule::registry),
     #[cfg(any(feature = "mysql", feature = "pgsql", feature = "sqlite"))]
     (DbModule::NAME, DbModule::registry),
     #[cfg(feature = "pgsql")]
-    (PgSqlModule::NAME, PgSqlModule::registry),
+    (PgsqlModule::NAME, PgsqlModule::registry),
     #[cfg(feature = "sqlite")]
     (SqliteModule::NAME, SqliteModule::registry),
     #[cfg(feature = "redis")]
@@ -116,7 +116,9 @@ pub(crate) const BUILTIN: &[(&str, fn(&'static Lua) -> anyhow::Result<()>)] = &[
     #[cfg(feature = "std")]
     (FileModule::NAME, FileModule::registry),
     #[cfg(feature = "archive")]
-    (ArchiveModule::NAME, ArchiveModule::registry),
+    (TarModule::NAME, TarModule::registry),
+    #[cfg(feature = "archive")]
+    (ZipModule::NAME, ZipModule::registry),
     #[cfg(feature = "http")]
     (HttpModule::NAME, HttpModule::registry),
     #[cfg(feature = "socket")]

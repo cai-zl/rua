@@ -10,7 +10,7 @@ use tokio::sync::RwLock;
 use crate::module::LuaModule;
 use crate::module::db::db::{self, DbState, Driver};
 
-pub struct MySqlModule;
+pub struct MysqlModule;
 
 /// 单个 Lua 值绑定到查询; sqlx 的 Encode/Type 按驱动实现, 无法跨驱动泛型
 pub(crate) fn bind_one<'q>(
@@ -181,7 +181,7 @@ impl Driver for MySql {
     }
 }
 
-impl LuaModule for MySqlModule {
+impl LuaModule for MysqlModule {
     const NAME: &'static str = <MySql as Driver>::NAME;
 
     fn registry(lua: &'static Lua) -> anyhow::Result<()> {
