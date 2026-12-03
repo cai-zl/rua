@@ -796,8 +796,10 @@ pub(crate) fn register(lua: &'static Lua, module: &LuaTable) -> anyhow::Result<(
 #[cfg(test)]
 mod test {
     use super::*;
+    #[cfg(feature = "http-client")]
     use crate::module::http::client::CLIENT;
     use crate::module::testing;
+    #[cfg(feature = "http-client")]
     use serde_json::json;
 
     /// 每个用例独立的临时目录
@@ -812,6 +814,7 @@ mod test {
         dir.to_string_lossy().replace('\\', "/")
     }
 
+    #[cfg(feature = "http-client")]
     #[tokio::test]
     async fn serve_handles_requests() {
         let lua = testing::lua_with::<HttpModule>();
@@ -860,6 +863,7 @@ mod test {
         assert!(CLIENT.get(format!("{base}/x")).send().await.is_err());
     }
 
+    #[cfg(feature = "http-client")]
     #[tokio::test]
     async fn serve_middleware_chain() {
         let lua = testing::lua_with::<HttpModule>();
@@ -934,6 +938,7 @@ mod test {
         RuntimeState::get(lua).shutdown().await;
     }
 
+    #[cfg(feature = "http-client")]
     #[tokio::test]
     async fn serve_routes_with_static() {
         let dir = temp_dir().await;
@@ -1032,6 +1037,7 @@ mod test {
         tokio::fs::remove_dir_all(&dir).await.unwrap();
     }
 
+    #[cfg(feature = "http-client")]
     #[tokio::test]
     async fn serve_static_only_and_multiple_servers() {
         let dir = temp_dir().await;
@@ -1133,6 +1139,7 @@ mod test {
     }
 
     /// schema 校验: 类型转换 + 约束检查 + 400 JSON 逐字段错误
+    #[cfg(feature = "http-client")]
     #[tokio::test]
     async fn serve_schema_validation() {
         let lua = testing::lua_with::<HttpModule>();
@@ -1279,6 +1286,7 @@ mod test {
     }
 
     /// 无 schema 的路由也有 req.query (无 query 为空表, 重复键转数组)
+    #[cfg(feature = "http-client")]
     #[tokio::test]
     async fn serve_query_without_schema() {
         let lua = testing::lua_with::<HttpModule>();
@@ -1328,6 +1336,7 @@ mod test {
     }
 
     /// 校验在中间件之后 (洋葱最内层): 短路先于校验, 中间件可改写 400 响应
+    #[cfg(feature = "http-client")]
     #[tokio::test]
     async fn serve_schema_after_middleware() {
         let lua = testing::lua_with::<HttpModule>();
@@ -1408,6 +1417,7 @@ mod test {
     }
 
     /// r:add 路由表 + r:mount 递归挂载 (含 `_`/`.` 跳过与 schema)
+    #[cfg(feature = "http-client")]
     #[tokio::test]
     async fn router_add_and_mount() {
         let dir = temp_dir().await;
@@ -1536,6 +1546,7 @@ mod test {
     }
 
     /// r:mount 错误路径: 不存在 / 非 table / 语法错 / 缺 method / 重复路由; 失败即整次不登记
+    #[cfg(feature = "http-client")]
     #[tokio::test]
     async fn serve_mount_errors() {
         let dir = temp_dir().await;
@@ -1617,6 +1628,7 @@ mod test {
     }
 
     /// 挂载 examples/http/handlers (cwd = crate 根, 同 contract_tests 前提)
+    #[cfg(feature = "http-client")]
     #[tokio::test]
     async fn serve_mounts_example_handlers() {
         let lua = testing::lua_with::<HttpModule>();

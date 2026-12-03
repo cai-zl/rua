@@ -20,7 +20,7 @@ pub(crate) mod archive;
 pub(crate) mod cache;
 #[cfg(any(feature = "mysql", feature = "pgsql", feature = "sqlite"))]
 pub(crate) mod db;
-#[cfg(feature = "http")]
+#[cfg(any(feature = "http-client", feature = "http-server"))]
 pub(crate) mod http;
 #[cfg(feature = "mq")]
 pub(crate) mod mq;
@@ -46,7 +46,7 @@ use self::db::mysql::MysqlModule;
 use self::db::pgsql::PgsqlModule;
 #[cfg(feature = "sqlite")]
 use self::db::sqlite::SqliteModule;
-#[cfg(feature = "http")]
+#[cfg(any(feature = "http-client", feature = "http-server"))]
 use self::http::http::HttpModule;
 #[cfg(feature = "mq")]
 use self::mq::{mq::MqModule, mqtt::MqttModule};
@@ -127,7 +127,7 @@ pub(crate) const BUILTIN: &[(&str, fn(&'static Lua) -> anyhow::Result<()>)] = &[
     (TarModule::NAME, TarModule::registry),
     #[cfg(feature = "archive")]
     (ZipModule::NAME, ZipModule::registry),
-    #[cfg(feature = "http")]
+    #[cfg(any(feature = "http-client", feature = "http-server"))]
     (HttpModule::NAME, HttpModule::registry),
     #[cfg(feature = "socket")]
     (TcpModule::NAME, TcpModule::registry),
@@ -222,7 +222,8 @@ mod test {
             feature = "cache",
             feature = "redis",
             feature = "mq",
-            feature = "http",
+            feature = "http-client",
+            feature = "http-server",
             feature = "socket",
             feature = "rt",
             feature = "std",

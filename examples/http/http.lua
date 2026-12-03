@@ -38,6 +38,7 @@ print(res.status_code)
 -- 下载文件(流式写入)
 -- http.download("https://example.com/a.tar.gz", "./a.tar.gz")
 
+-- 以下服务端 API 需 http-server feature (上方客户端 API 需 http-client; --features http 两者都开)
 -- 内嵌 HTTP 服务器: 路由对象按方法+路径注册 handler, serve 返回句柄 (srv:addr() / srv:close())
 local r = http.router()
 r:get("/api/hello/{name}", function(req) return "hello " .. req.params.name end) -- {*rest} 匹配多段尾部

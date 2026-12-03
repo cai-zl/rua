@@ -130,6 +130,8 @@ impl HttpModule {
 
 /// 注册客户端 API 到模块表
 pub(crate) fn register(lua: &'static Lua, module: &LuaTable) -> anyhow::Result<()> {
+    // reqwest 以 rustls-no-provider 编译 (去掉默认 aws-lc, 与 sqlx 统一到 ring): 进程级 provider 只能装一次, 已装时的 Err 忽略
+    let _ = rustls::crypto::ring::default_provider().install_default();
     lua.register_userdata_type::<HttpFormDataUserData>(|_| {})?;
     module.set(
         "download",

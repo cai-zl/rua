@@ -3,7 +3,7 @@
 -- r:mount(dir) 递归挂载目录 (r:mount("x.lua") 单文件; r:add(route) 逐个登记路由表),
 -- 与内联写法 r:get(...) 可混用; `_`/`.` 开头的文件不挂载 (共享模块放 _xxx.lua 由 require 引用)。
 -- 须在仓库根目录运行 (挂载路径相对当前工作目录):
---   cargo run --features http -- lua examples/http/http_mount.lua  (监听 http://127.0.0.1:8080, Ctrl-C 退出)
+--   cargo run --features http-server -- lua examples/http/http_mount.lua  (监听 http://127.0.0.1:8080, Ctrl-C 退出)
 local http = require("http")
 local rt = require("rt")
 
