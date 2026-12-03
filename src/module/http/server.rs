@@ -28,6 +28,7 @@ use tower_http::services::ServeDir;
 
 use super::http::HttpModule;
 use super::validate::{Schema, bad_request};
+use crate::core::lua_err;
 use crate::core::state::RuntimeState;
 
 /// serve 的请求体上限, 超限直接 413
@@ -620,7 +621,8 @@ impl HttpModule {
         }
         let listener = tokio::net::TcpListener::bind(&addr)
             .await
-            .with_context(|| format!("http serve {addr} failed"))?;
+            .with_context(|| format!("http serve {addr} failed"))
+            .map_err(lua_err)?;
         let bound = listener.local_addr()?.to_string();
 
         // 停机信号建在路由构建之前: ws 路由要克隆接收端进 RouteCtx
@@ -2120,5 +2122,27 @@ mod test {
         )
         .exec()
         .unwrap();
+    }
+
+    // 端口被占用时错误要带出系统原因: anyhow 原因链经 ? 进 Lua 只剩 "http serve .. failed"
+    #[tokio::test]
+    async fn serve_error_keeps_cause() {
+        let lua = testing::lua_with::<HttpModule>();
+        let err = lua
+            .load(
+                r#"
+        local http = require('http')
+        local srv = http.serve('127.0.0.1:0', function() return 'ok' end)
+        http.serve(srv:addr(), function() return 'ok' end)
+        "#,
+            )
+            .exec_async()
+            .await
+            .unwrap_err()
+            .to_string();
+        RuntimeState::get(lua).shutdown().await;
+        // "failed" 之后紧跟系统原因; io::Error 的 OS 错误文本三平台都以 "(os error N)" 结尾
+        assert!(err.contains(" failed: "), "{err}");
+        assert!(err.contains("os error"), "{err}");
     }
 }

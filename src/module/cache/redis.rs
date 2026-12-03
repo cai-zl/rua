@@ -7,6 +7,7 @@ use redis::aio::ConnectionManager;
 use redis::{AsyncCommands, SetExpiry, SetOptions};
 use tokio::sync::RwLock;
 
+use crate::core::lua_err;
 use crate::core::state::RuntimeState;
 use crate::module::LuaModule;
 use crate::module::cache::cache::check_ttl;
@@ -155,9 +156,7 @@ pub(crate) async fn op_connect(
     prefix: Option<String>,
 ) -> LuaResult<()> {
     let prefix = prefix.unwrap_or_else(|| DEFAULT_PREFIX.to_string());
-    let conn = RedisConn::connect(&url, prefix)
-        .await
-        .map_err(|e| LuaError::RuntimeError(e.to_string()))?;
+    let conn = RedisConn::connect(&url, prefix).await.map_err(lua_err)?;
     // 退出时断开: 同 mysql 的 on_shutdown 写法
     let hook_inner = inner.clone();
     RuntimeState::get(lua).on_shutdown(Box::new(move || {

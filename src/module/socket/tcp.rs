@@ -9,6 +9,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Mutex;
 
 use super::timed;
+use crate::core::lua_err;
 use crate::core::state::RuntimeState;
 use crate::module::LuaModule;
 
@@ -195,7 +196,8 @@ impl TcpModule {
             TcpStream::connect(&addr),
         )
         .await
-        .with_context(|| format!("tcp connect {addr} failed"))?;
+        .with_context(|| format!("tcp connect {addr} failed"))
+        .map_err(lua_err)?;
         Ok(TcpConn {
             inner: Arc::new(ConnInner::new(stream)?),
         })
@@ -204,7 +206,8 @@ impl TcpModule {
     async fn listen(lua: Lua, (addr, handler): (String, LuaFunction)) -> LuaResult<TcpServer> {
         let listener = TcpListener::bind(&addr)
             .await
-            .with_context(|| format!("tcp listen {addr} failed"))?;
+            .with_context(|| format!("tcp listen {addr} failed"))
+            .map_err(lua_err)?;
         let bound = listener.local_addr()?.to_string();
         let state = RuntimeState::get(&lua);
         let report_state = state.clone();

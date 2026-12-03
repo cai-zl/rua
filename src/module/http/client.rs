@@ -10,6 +10,7 @@ use tokio::fs;
 use tokio::io::AsyncWriteExt;
 
 use super::http::HttpModule;
+use crate::core::lua_err;
 
 /// 上限避免 get/post_json/request 把超大响应整体读进内存导致 OOM (download 本身流式, 不受限)
 const MAX_RESPONSE_BYTES: usize = 10 * 1024 * 1024;
@@ -105,7 +106,7 @@ impl HttpModule {
     }
 
     async fn lua_download(_lua: Lua, (url, path): (String, String)) -> LuaResult<()> {
-        Ok(Self::download(url, path).await?)
+        Ok(Self::download(url, path).await.map_err(lua_err)?)
     }
 
     async fn lua_get(
@@ -202,7 +203,7 @@ impl LuaUserData for HttpFormDataUserData {
             Ok(())
         });
         methods.add_async_method_mut("send", async |_lua, mut this, url: String| {
-            Ok(this.send(url).await?)
+            Ok(this.send(url).await.map_err(lua_err)?)
         });
     }
 }

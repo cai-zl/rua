@@ -18,6 +18,7 @@ use sqlx::Sqlite;
 use sqlx::{Database, Pool, Transaction};
 use tokio::sync::RwLock;
 
+use crate::core::lua_err;
 use crate::core::state::RuntimeState;
 use crate::module::LuaModule;
 
@@ -120,7 +121,9 @@ impl<DB: Driver> LuaUserData for TxConn<DB> {
                     .tx
                     .as_mut()
                     .ok_or_else(|| LuaError::RuntimeError("transaction already finished".into()))?;
-                Ok(query::<DB>(&lua, &mut **tx, &sql, params).await?)
+                Ok(query::<DB>(&lua, &mut **tx, &sql, params)
+                    .await
+                    .map_err(lua_err)?)
             },
         );
         methods.add_async_method_mut(
@@ -130,7 +133,9 @@ impl<DB: Driver> LuaUserData for TxConn<DB> {
                     .tx
                     .as_mut()
                     .ok_or_else(|| LuaError::RuntimeError("transaction already finished".into()))?;
-                Ok(execute::<DB>(&mut **tx, &sql, params).await?)
+                Ok(execute::<DB>(&mut **tx, &sql, params)
+                    .await
+                    .map_err(lua_err)?)
             },
         );
         methods.add_async_method_mut(
@@ -140,7 +145,9 @@ impl<DB: Driver> LuaUserData for TxConn<DB> {
                     .tx
                     .as_mut()
                     .ok_or_else(|| LuaError::RuntimeError("transaction already finished".into()))?;
-                Ok(insert::<DB>(&mut **tx, &sql, params).await?)
+                Ok(insert::<DB>(&mut **tx, &sql, params)
+                    .await
+                    .map_err(lua_err)?)
             },
         );
     }
@@ -204,7 +211,7 @@ pub(crate) async fn op_query<DB: Driver>(
     })?;
     query::<DB>(lua, &mut conn, &sql, params)
         .await
-        .map_err(LuaError::from)
+        .map_err(lua_err)
 }
 
 pub(crate) async fn op_execute<DB: Driver>(
@@ -221,7 +228,7 @@ pub(crate) async fn op_execute<DB: Driver>(
     })?;
     execute::<DB>(&mut conn, &sql, params)
         .await
-        .map_err(LuaError::from)
+        .map_err(lua_err)
 }
 
 pub(crate) async fn op_insert<DB: Driver>(
@@ -236,9 +243,7 @@ pub(crate) async fn op_insert<DB: Driver>(
             <DB as Driver>::NAME
         ))
     })?;
-    insert::<DB>(&mut conn, &sql, params)
-        .await
-        .map_err(LuaError::from)
+    insert::<DB>(&mut conn, &sql, params).await.map_err(lua_err)
 }
 
 pub(crate) async fn op_transaction<DB: Driver>(
@@ -259,7 +264,8 @@ pub(crate) async fn op_connect<DB: Driver>(
     let url = DB::connect_url(url);
     let pool = Pool::<DB>::connect(&url)
         .await
-        .context(format!("{} connect failed", <DB as Driver>::NAME))?;
+        .context(format!("{} connect failed", <DB as Driver>::NAME))
+        .map_err(lua_err)?;
     let close_pool = pool.clone();
     RuntimeState::get(lua).on_shutdown(Box::new(move || {
         let pool = close_pool.clone();

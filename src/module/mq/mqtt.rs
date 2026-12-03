@@ -6,6 +6,7 @@ use mlua::prelude::*;
 use rumqttc::{AsyncClient, QoS, SubscribeFilter};
 use tokio::sync::{RwLock, mpsc};
 
+use crate::core::lua_err;
 use crate::core::state::RuntimeState;
 use crate::module::LuaModule;
 
@@ -121,7 +122,9 @@ impl MqttModule {
                 move |_lua, (topic, payload, opts): (String, String, Option<LuaTable>)| {
                     let m = m.clone();
                     async move {
-                        op_publish(&m.inner, topic, payload, opts).await?;
+                        op_publish(&m.inner, topic, payload, opts)
+                            .await
+                            .map_err(lua_err)?;
                         Ok(())
                     }
                 },

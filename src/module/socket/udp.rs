@@ -4,6 +4,7 @@ use anyhow::Context;
 use mlua::prelude::*;
 
 use super::timed;
+use crate::core::lua_err;
 use crate::module::LuaModule;
 
 /// recvfrom 默认缓冲: 最大 UDP 报文长度, 调用方传更小的 size 时超出部分被截断丢弃
@@ -96,7 +97,8 @@ impl UdpModule {
         let addr = addr.unwrap_or_else(|| "0.0.0.0:0".to_string());
         let sock = tokio::net::UdpSocket::bind(&addr)
             .await
-            .with_context(|| format!("udp bind {addr} failed"))?;
+            .with_context(|| format!("udp bind {addr} failed"))
+            .map_err(lua_err)?;
         let local = sock.local_addr()?.to_string();
         Ok(UdpSocket {
             inner: Arc::new(SockInner {

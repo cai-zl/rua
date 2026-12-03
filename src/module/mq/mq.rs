@@ -9,6 +9,7 @@ use std::sync::Arc;
 use mlua::prelude::*;
 use tokio::sync::RwLock;
 
+use crate::core::lua_err;
 use crate::module::LuaModule;
 use crate::module::mq::mqtt::{self, MqttState};
 
@@ -168,7 +169,7 @@ impl LuaModule for MqModule {
                     let m = m.clone();
                     async move {
                         let b = m.inner.read().await.clone().ok_or_else(not_bound)?;
-                        b.publish(topic, payload, opts).await?;
+                        b.publish(topic, payload, opts).await.map_err(lua_err)?;
                         Ok(())
                     }
                 },
