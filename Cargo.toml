@@ -13,6 +13,7 @@ http = ["http-client", "http-server"]
 http-client = ["dep:reqwest", "dep:rustls"]
 http-server = ["dep:axum", "dep:http-body-util", "dep:tower-http", "dep:form_urlencoded"]
 socket = []
+ws = ["dep:tokio-tungstenite", "dep:rustls", "dep:futures-util"]
 mq = ["dep:rumqttc", "dep:rustls"]
 cache = []
 redis = ["cache", "dep:redis"]
@@ -76,6 +77,9 @@ form_urlencoded = { version = "1", optional = true }
 sha1 = { version = "0.10", optional = true }
 hex = { version = "0.4", optional = true }
 getrandom = { version = "0.3", optional = true }
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"], optional = true }
+# 钉 0.29: 与 axum 0.8 的 ws 共用同一份 tungstenite, 否则出两份
+tokio-tungstenite = { version = "0.29", default-features = false, features = ["connect", "rustls-tls-native-roots"], optional = true }
 
 [profile.release]
 strip = true

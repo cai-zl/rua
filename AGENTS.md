@@ -2,7 +2,7 @@
 
 ## Project Overview
 
-`rua` is a Rust binary that executes Lua 5.4 scripts (`mlua 0.11`, vendored — Lua C sources compiled at build time). It ships 34 built-in Lua modules (`cache`, `task`, `tar`, `zip`, `mqtt`, `mysql`, `db`, `sqlite`, `pgsql`, `redis`, `http`, `tcp`, `udp`, `file`, `geo`, `chan`, ...) implemented in Rust, so scripts get task scheduling, messaging, SQL, HTTP, and filesystem access out of the box. Modules live in feature directories under `src/module/` (directory = Cargo feature): `std` + `rt` are the `default` features, `archive` / `http` (http-client+http-server, each half separately toggleable) / `socket` / `mq` / `cache` / `db` (mysql+pgsql+sqlite, each driver separately toggleable) are opt-in via `--features`; `--all-features` builds everything.
+`rua` is a Rust binary that executes Lua 5.4 scripts (`mlua 0.11`, vendored — Lua C sources compiled at build time). It ships 35 built-in Lua modules (`cache`, `task`, `tar`, `zip`, `mqtt`, `mysql`, `db`, `sqlite`, `pgsql`, `redis`, `http`, `tcp`, `udp`, `ws`, `file`, `geo`, `chan`, ...) implemented in Rust, so scripts get task scheduling, messaging, SQL, HTTP, and filesystem access out of the box. Modules live in feature directories under `src/module/` (directory = Cargo feature): `std` + `rt` are the `default` features, `archive` / `http` (http-client+http-server, each half separately toggleable) / `socket` / `mq` / `cache` / `db` (mysql+pgsql+sqlite, each driver separately toggleable) / `ws` (websocket client) are opt-in via `--features`; `--all-features` builds everything.
 
 - Run a script: `cargo run -- lua examples/rt/task.lua` (all built-in modules of the enabled features registered at startup). Project subcommands: `rua new <name>` scaffolds a project, `rua init` scaffolds into the current empty directory, `rua add [<module>]` declares deps, `rua run [<task>] [args...]` runs tasks, `rua ls` lists them; manifest is `rua.lua` (`project.dep` / `project.task`).
 - `examples/<feature>/*.lua` are the executable usage reference and define each module's Lua API contract (feature-grouped subdirs mirroring `src/module/`; feature-less `project.lua` stays at the top level) — when changing a module, keep its example runnable and in sync.
@@ -29,8 +29,8 @@ rua run/ls:        src/main.rs → project::enter_project() → Context → Cont
 
 - `src/main.rs` — entry point: subcommand dispatch (`lua`/`new`/`add`/`run`/`ls`); `Context` is created only for `lua`/`run`/`ls`.
 - `src/core/` — `context.rs` (Context + Lua lifetime, script/task entry points), `state.rs` (`RuntimeState`), `mod.rs`.
-- `src/module/` — `mod.rs` (`LuaModule` trait, `ALL` name list, cfg-gated `BUILTIN` table, `register_module`/`is_builtin`, `testing` helper), `project.rs` (always compiled, no feature), plus one directory per feature: `std/` (base64 chan cmd config env file geo hash hex list log path random serde str time uri), `rt/` (ext rt task), `archive/` (tar zip), `http/` (http client server), `socket/` (tcp udp), `mq/` (mq 门面 + mqtt 后端; future message middleware goes here), `db/` (db mysql pgsql sqlite), `cache/` (cache redis).
-- `examples/` — feature-grouped subdirs (`std/` `rt/` `archive/` `http/` `socket/` `mq/` `db/` `cache/`), one runnable `.lua` per module; loaded by `rt.lua`: `rt/context_script.lua`.
+- `src/module/` — `mod.rs` (`LuaModule` trait, `ALL` name list, cfg-gated `BUILTIN` table, `register_module`/`is_builtin`, `testing` helper), `project.rs` (always compiled, no feature), plus one directory per feature: `std/` (base64 chan cmd config env file geo hash hex list log path random serde str time uri), `rt/` (ext rt task), `archive/` (tar zip), `http/` (http client server), `socket/` (tcp udp), `mq/` (mq 门面 + mqtt 后端; future message middleware goes here), `db/` (db mysql pgsql sqlite), `cache/` (cache redis), `ws/` (ws).
+- `examples/` — feature-grouped subdirs (`std/` `rt/` `archive/` `http/` `socket/` `mq/` `db/` `cache/` `ws/`), one runnable `.lua` per module; loaded by `rt.lua`: `rt/context_script.lua`.
 - `examples/archive/foo/foo.tar.gz1` / `foo.zip` — fixtures read by `examples/archive/tar.lua` / `zip.lua` (also downloaded by `examples/http/http.lua` / `http_server.lua`).
 
 ## Development Commands
@@ -39,7 +39,7 @@ rua run/ls:        src/main.rs → project::enter_project() → Context → Cont
 cargo run -- lua examples/rt/task.lua    # run a script (mqtt/mysql examples need live services)
 cargo check                           # fast compile gate (default = std + rt)
 cargo test                            # all inline tests at default features, no external services
-cargo test --all-features             # full-feature test run (contract test covers all 36 examples)
+cargo test --all-features             # full-feature test run (contract test covers all 37 examples)
 cargo check --tests --no-default-features --features sqlite   # per-feature trim check (also: mysql, pgsql, http, http-client, http-server, mq, archive, cache, socket)
 cargo test module::db::db::test::db_not_bound_test          # single test: module::<目录>::<file>::<testmod>::<fn>
 cargo clippy                          # no repo config; defaults apply
@@ -112,7 +112,7 @@ A deliberate shape to keep (do not "fix" it): `cache` is process-local KV, sugar
 
 - `src/main.rs` — entry point
 - `src/core/context.rs` — Lua creation/leak + script/task execution
-- `src/module/mod.rs` — `LuaModule` trait, `ALL`, cfg-gated `BUILTIN` table; BUILTIN order: `CacheModule, MqttModule, MysqlModule, DbModule, PgsqlModule, SqliteModule, RedisModule, SerdeModule, ConfigModule, TimeModule, EnvModule, LogModule, TaskModule, ListModule, RtModule, ExtModule, StrModule, CmdModule, GeoModule, FileModule, TarModule, ZipModule, HttpModule, TcpModule, UdpModule, ProjectModule, ChanModule, Base64Module, HashModule, HexModule, PathModule, RandomModule, UriModule`
+- `src/module/mod.rs` — `LuaModule` trait, `ALL`, cfg-gated `BUILTIN` table; BUILTIN order: `CacheModule, MqttModule, MysqlModule, DbModule, PgsqlModule, SqliteModule, RedisModule, SerdeModule, ConfigModule, TimeModule, EnvModule, LogModule, TaskModule, ListModule, RtModule, ExtModule, StrModule, CmdModule, GeoModule, FileModule, TarModule, ZipModule, HttpModule, TcpModule, UdpModule, ProjectModule, ChanModule, Base64Module, HashModule, HexModule, PathModule, RandomModule, UriModule, WsModule`
 - `Cargo.toml` — `[features]` (directory features + optional deps) + release profile
 - `README.md` — purpose and module list (Chinese)
 - `examples/<feature>/*.lua` — per-module API reference

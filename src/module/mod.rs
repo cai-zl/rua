@@ -31,6 +31,8 @@ pub(crate) mod rt;
 pub(crate) mod socket;
 #[cfg(feature = "std")]
 pub(crate) mod std;
+#[cfg(feature = "ws")]
+pub(crate) mod ws;
 
 #[cfg(feature = "archive")]
 use self::archive::{tar::TarModule, zip::ZipModule};
@@ -62,12 +64,14 @@ use self::std::{
     log::LogModule, path::PathModule, random::RandomModule, serde::SerdeModule, str::StrModule,
     time::TimeModule, uri::UriModule,
 };
+#[cfg(feature = "ws")]
+use self::ws::ws::WsModule;
 
 /// 全部内置模块名 (与 feature 无关, 字母序): contract test 据此区分"未编译进本次构建"与"不存在"; 运行时据此为未编译进的模块挂 preload 报错钩子
 pub(crate) const ALL: &[&str] = &[
     "base64", "cache", "chan", "cmd", "config", "db", "env", "ext", "file", "geo", "hash", "hex",
     "http", "list", "log", "mq", "mqtt", "mysql", "path", "pgsql", "project", "random", "redis",
-    "rt", "serde", "sqlite", "str", "tar", "task", "tcp", "time", "udp", "uri", "zip",
+    "rt", "serde", "sqlite", "str", "tar", "task", "tcp", "time", "udp", "uri", "ws", "zip",
 ];
 
 /// 名字与提供它的 Cargo feature 不同的内置模块 (其余 feature 与模块同名); 仅用于"未编译进"错误提示
@@ -148,6 +152,8 @@ pub(crate) const BUILTIN: &[(&str, fn(&'static Lua) -> anyhow::Result<()>)] = &[
     (RandomModule::NAME, RandomModule::registry),
     #[cfg(feature = "std")]
     (UriModule::NAME, UriModule::registry),
+    #[cfg(feature = "ws")]
+    (WsModule::NAME, WsModule::registry),
 ];
 
 /// 依次注册全部内置模块, 任一失败则返回带模块名的错误

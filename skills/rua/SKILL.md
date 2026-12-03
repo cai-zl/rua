@@ -2,7 +2,7 @@
 name: rua
 description: >
   Building and running scripted projects with the `rua` runtime — a single
-  self-contained Lua 5.4 binary with 34 built-in modules (file/tar/zip, http,
+  self-contained Lua 5.4 binary with 35 built-in modules (file/tar/zip, http,
   mysql/db/sqlite/pgsql, redis, mqtt + mq facade, task scheduling incl. cron, json/xml/toml/yaml, channels, an
   embedded http server, ...) plus cargo-style project
   tasks (`rua new/run/add/ls`, manifest `rua.lua`). Nothing else to install:
@@ -14,7 +14,7 @@ argument-hint: "[lua <script.lua> [args...] | run <task> [args...]] "
 
 # Building projects with rua
 
-`rua` is one self-contained binary: Lua 5.4 plus 34 built-in modules
+`rua` is one self-contained binary: Lua 5.4 plus 35 built-in modules
 (filesystem, tar/zip archives, HTTP client + server, MySQL, MQTT (+ mq facade), task scheduling
 incl. cron, JSON/XML/TOML/YAML, channels, geo, logging) compiled in. Assume `rua` is already installed and on `PATH`
 (otherwise substitute the full path to the binary in the commands below).
@@ -257,6 +257,19 @@ srv:addr() srv:close()
 -- schema failure -> 400 {"message":"invalid request","errors":{field=msg}} before the handler runs; converted values in req.params/query/body
 -- miss: route match first, then static files, then SPA index.html (GET/HEAD, no "." in last segment), else 404;
 --       registered path + wrong method -> 405; old form http.serve(addr, fn[, opts]) = single catch-all handler
+r:ws("/ws", { on_message = function(ws, data, binary) ws:send("echo " .. data, binary) end,
+              on_connect = function(ws, req) end,   -- optional: before the first message (req = same table as normal handlers); ws:close(1008, "unauthorized") rejects
+              on_close = function(ws, code, reason) end })  -- optional: exactly once per connection
+-- r:ws registers a GET route upgraded to websocket (non-upgrade request -> 426; middleware/schema run first, a short-circuit response is returned as-is);
+-- handlers = { on_connect?, on_message, on_close? }, all functions, unknown keys raise at registration (what = "ws route")
+
+local ws = require("ws")                     -- feature ws (client module, independent of http-server)
+local conn = ws.connect("ws://host/path", {  -- url must start with ws:// or wss://; handshake failure raises "ws connect <url> failed: .."
+    on_message = function(conn, data, binary) end,  -- required (what = "ws.connect"; no on_connect)
+    on_close = function(conn, code, reason) end,    -- optional: peer close = frame code/reason, own close = values passed, abnormal drop = nil, error text
+})
+conn:send(data, binary?)                     -- text frame by default (invalid UTF-8 raises); binary = true sends raw bytes; enqueue only
+conn:close(code?, reason?)                   -- default 1000 + ""; after the session ended raises "websocket closed"
 
 local tcp = require("tcp")
 tcp.connect(addr, timeout_ms?)         -- -> conn; connect timeout raises on expiry
