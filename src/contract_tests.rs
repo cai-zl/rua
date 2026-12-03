@@ -2,7 +2,7 @@ use mlua::prelude::*;
 
 use crate::module;
 
-/// examples/ 是模块 API 的唯一参考文档 (按 feature 分目录: std/ rt/ archive/ http/ socket/ mq/ db/ cache/,
+/// examples/ 是模块 API 的唯一参考文档 (按 feature 分目录: std/ rt/ archive/ http/ socket/ mq/ db/ cache/ ws/,
 /// feature-less 的 project.lua 留在顶层):
 /// 保证每个示例语法可编译, 且 require 的模块都真实存在 (只编译不执行, 示例有真实副作用)。
 /// 只扫 examples/<dir>/*.lua 一层: 更深的子目录不是模块示例 (http/handlers 是路由表, rt/ext 是脚本片段, archive/foo 是夹具)
@@ -23,8 +23,8 @@ fn examples_compile_and_require_known_modules() -> anyhow::Result<()> {
             compile_example(lua, path, &mut count)?;
         }
     }
-    // 每个模块示例都在 (防止目录调整时静默丢文件); 35 个模块示例 + project.lua + context_script.lua
-    assert!(count >= 36, "expected >= 36 examples, found {count}");
+    // 每个模块示例都在 (防止目录调整时静默丢文件); 36 个模块示例 + project.lua + context_script.lua
+    assert!(count >= 38, "expected >= 38 examples, found {count}");
     Ok(())
 }
 
