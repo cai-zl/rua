@@ -12,13 +12,18 @@ use anyhow::Context;
 use axum::{
     Router,
     body::Body,
-    extract::{Path, State},
+    extract::{
+        FromRequestParts, Path, State,
+        ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade},
+    },
     http::{Method, Request, Response},
     routing::{MethodFilter, any, on},
 };
+use futures_util::SinkExt;
 use http_body_util::{BodyExt, Limited};
 use mlua::UserDataRefMut;
 use mlua::prelude::*;
+use tokio::sync::{mpsc, watch};
 use tower_http::services::ServeDir;
 
 use super::http::HttpModule;
@@ -48,6 +53,8 @@ struct Route {
     path: String,
     handler: LuaFunction,
     schema: Option<Arc<Schema>>,
+    /// ws 路由的回调表; handler 字段存 on_message 克隆但不参与分发 (dispatch 对 ws 路由直接回 101)
+    ws: Option<Arc<WsHandlers>>,
 }
 
 /// http.router() 返回的路由对象: 按方法+路径注册 Lua handler
@@ -77,6 +84,7 @@ impl HttpRouterUserData {
         path: &str,
         handler: LuaFunction,
         schema: Option<LuaTable>,
+        ws: Option<Arc<WsHandlers>>,
     ) -> LuaResult<()> {
         Self::validate_route(path)?;
         let norm = Self::normalize(path);
@@ -95,6 +103,7 @@ impl HttpRouterUserData {
             path: path.to_string(),
             handler,
             schema,
+            ws,
         });
         Ok(())
     }
@@ -247,7 +256,7 @@ impl HttpRouterUserData {
         } else {
             None
         };
-        self.push(lua, name, filter, &path, handler, schema)
+        self.push(lua, name, filter, &path, handler, schema, None)
     }
 
     /// r:mount(path): 递归挂载磁盘上的 handler 文件 (文件 return 一张 r:add 的路由表),
@@ -348,10 +357,29 @@ impl LuaUserData for HttpRouterUserData {
                 move |lua,
                       this,
                       (path, handler, schema): (String, LuaFunction, Option<LuaTable>)| {
-                    this.push(lua, *name, *filter, &path, handler, schema)
+                    this.push(lua, *name, *filter, &path, handler, schema, None)
                 },
             );
         }
+        // r:ws(path, handlers): GET 升级请求升级为 WebSocket; handlers = { on_message, on_connect?, on_close? }
+        methods.add_method_mut("ws", |lua, this, (path, handlers): (String, LuaValue)| {
+            let LuaValue::Table(t) = handlers else {
+                return Err(LuaError::RuntimeError(format!(
+                    "ws route handlers must be a table with on_message, got {}",
+                    handlers.type_name()
+                )));
+            };
+            let h = WsHandlers::parse(&t, "ws route")?;
+            this.push(
+                lua,
+                "ws",
+                Some(MethodFilter::GET),
+                &path,
+                h.on_message.clone(),
+                None,
+                Some(Arc::new(h)),
+            )
+        });
         // 路由表登记 (r:add), 与内联写法等价
         methods.add_method_mut("add", |lua, this, route: LuaTable| this.add(lua, &route));
         // 递归挂载 handler 文件
@@ -391,6 +419,8 @@ struct RouteCtx {
     middlewares: Vec<LuaFunction>,
     /// 路由级参数校验 (catch-all 为 None)
     schema: Option<Arc<Schema>>,
+    /// ws 路由的会话上下文 (普通路由为 None)
+    ws: Option<Arc<WsCtx>>,
 }
 
 /// 无 handler 时的回落状态 (SPA 的 index 内容)
@@ -398,10 +428,126 @@ struct ServerState {
     spa_index: Option<Vec<u8>>,
 }
 
+/// r:ws 的回调表: on_message 必填, on_connect / on_close 可选
+struct WsHandlers {
+    on_connect: Option<LuaFunction>,
+    on_message: LuaFunction,
+    on_close: Option<LuaFunction>,
+}
+
+impl WsHandlers {
+    /// 回调表解析 (客户端 ws.rs 有同构副本: 两个 feature 互不依赖, 不能共享)
+    fn parse(t: &LuaTable, what: &str) -> LuaResult<Self> {
+        let (mut on_connect, mut on_message, mut on_close) = (None, None, None);
+        for pair in t.pairs::<LuaValue, LuaValue>() {
+            let (key, value) = pair?;
+            let LuaValue::String(k) = key else {
+                return Err(LuaError::RuntimeError(format!(
+                    "{what} handler keys must be strings"
+                )));
+            };
+            let key = k.to_str()?.to_string();
+            let LuaValue::Function(f) = value else {
+                return Err(LuaError::RuntimeError(format!(
+                    "{what} handler '{key}' must be a function, got {}",
+                    value.type_name()
+                )));
+            };
+            match key.as_str() {
+                "on_connect" => on_connect = Some(f),
+                "on_message" => on_message = Some(f),
+                "on_close" => on_close = Some(f),
+                other => {
+                    return Err(LuaError::RuntimeError(format!(
+                        "{what} unknown handler key: '{other}'"
+                    )));
+                }
+            }
+        }
+        let on_message = on_message.ok_or_else(|| {
+            LuaError::RuntimeError(format!(
+                "{what} must have an 'on_message' function, got nil"
+            ))
+        })?;
+        Ok(Self {
+            on_connect,
+            on_message,
+            on_close,
+        })
+    }
+}
+
+/// 一条 ws 路由的会话上下文: 回调表 + 所在 server 的停机信号
+struct WsCtx {
+    handlers: Arc<WsHandlers>,
+    shutdown: watch::Receiver<()>,
+}
+
+/// 回调拿到的连接句柄: 发送端共享, 会话任务独占接收端; 会话结束后 send/close 报 "websocket closed"
+struct WsConn {
+    tx: Arc<Mutex<Option<mpsc::UnboundedSender<Message>>>>,
+}
+
+fn ws_closed() -> LuaError {
+    LuaError::RuntimeError("websocket closed".into())
+}
+
+/// close(code?, reason?) 的默认值: 1000 + 空原因
+fn close_frame(code: Option<u16>, reason: Option<String>) -> Message {
+    Message::Close(Some(CloseFrame {
+        code: code.unwrap_or(1000).into(),
+        reason: reason.unwrap_or_default().into(),
+    }))
+}
+
+impl WsConn {
+    fn push(&self, msg: Message) -> LuaResult<()> {
+        let guard = self.tx.lock().unwrap();
+        let tx = guard.as_ref().ok_or_else(ws_closed)?;
+        tx.send(msg).map_err(|_| ws_closed())
+    }
+
+    /// send(data, binary?): 默认文本帧 (要求合法 UTF-8), binary = true 发原始字节
+    fn to_message(data: LuaString, binary: Option<bool>) -> LuaResult<Message> {
+        Ok(match binary {
+            Some(true) => Message::Binary(data.as_bytes().to_vec().into()),
+            _ => Message::Text(
+                data.to_str()
+                    .map_err(|_| {
+                        LuaError::RuntimeError(
+                            "ws send: text must be valid utf-8, pass binary = true for raw bytes"
+                                .into(),
+                        )
+                    })?
+                    .to_string()
+                    .into(),
+            ),
+        })
+    }
+}
+
+impl LuaUserData for WsConn {
+    fn add_methods<M: LuaUserDataMethods<Self>>(methods: &mut M) {
+        // 只入队 (同步方法); 实际发送在会话任务
+        methods.add_method(
+            "send",
+            |_, this, (data, binary): (LuaString, Option<bool>)| {
+                this.push(Self::to_message(data, binary)?)
+            },
+        );
+        methods.add_method(
+            "close",
+            |_, this, (code, reason): (Option<u16>, Option<String>)| {
+                this.push(close_frame(code, reason))
+            },
+        );
+    }
+}
+
 impl HttpModule {
     /// http.serve(addr, router|handler_fn[, opts]) -> 服务句柄。
-    /// opts: { static_dir = "dist", spa = true (未命中且路径末段无 "." 时回 index.html) }。
-    /// 旧写法 handler_fn 为 catch-all: 无 static_dir 时全部路径进 handler, 有则非文件路径进 handler。
+    /// opts: { html = "前端目录", spa = true (未命中且路径末段无 "." 时回 index.html) }。
+    /// 旧写法 handler_fn 为 catch-all: 无 html 时全部路径进 handler, 有则非文件路径进 handler。
     /// 未命中依次回退: 路由精确匹配 -> 静态文件 -> SPA index / catch-all -> 404; 方法不匹配 405。
     /// 路由可声明 schema (r:get 第 3 参 / r:add、r:mount 路由表): 请求到达时先做参数校验,
     /// 失败自动 400 JSON ({"message","errors"}), handler 拿到已转换的 req.params/query/body。
@@ -443,27 +589,27 @@ impl HttpModule {
             }
             None => opts = third,
         }
-        let (static_dir, spa) = match opts {
+        let (html_dir, spa) = match opts {
             Some(t) => (
-                t.get::<Option<String>>("static_dir")?,
+                t.get::<Option<String>>("html")?,
                 t.get::<Option<bool>>("spa")?.unwrap_or(true),
             ),
             None => (None, true),
         };
-        if routes.is_empty() && catch_all.is_none() && static_dir.is_none() {
+        if routes.is_empty() && catch_all.is_none() && html_dir.is_none() {
             return Err(LuaError::RuntimeError(
-                "http.serve: needs a router, a handler or static_dir".into(),
+                "http.serve: needs a router, a handler or html".into(),
             ));
         }
         let mut spa_index = None;
-        if let Some(dir) = &static_dir {
+        if let Some(dir) = &html_dir {
             let ok = tokio::fs::metadata(dir)
                 .await
                 .map(|m| m.is_dir())
                 .unwrap_or(false);
             if !ok {
                 return Err(LuaError::RuntimeError(format!(
-                    "http.serve: static_dir is not a directory: {dir}"
+                    "http.serve: html is not a directory: {dir}"
                 )));
             }
             if spa {
@@ -477,6 +623,8 @@ impl HttpModule {
             .with_context(|| format!("http serve {addr} failed"))?;
         let bound = listener.local_addr()?.to_string();
 
+        // 停机信号建在路由构建之前: ws 路由要克隆接收端进 RouteCtx
+        let (shutdown_tx, mut shutdown_rx) = tokio::sync::watch::channel(());
         let mut app = Router::new();
         for route in routes {
             let method_router = match route.filter {
@@ -490,6 +638,12 @@ impl HttpModule {
                     handler: route.handler,
                     middlewares: middlewares.clone(),
                     schema: route.schema,
+                    ws: route.ws.map(|h| {
+                        Arc::new(WsCtx {
+                            handlers: h,
+                            shutdown: shutdown_rx.clone(),
+                        })
+                    }),
                 })),
             );
         }
@@ -502,10 +656,11 @@ impl HttpModule {
                 handler: h,
                 middlewares: vec![],
                 schema: None,
+                ws: None,
             })),
             None => any(spa_route).with_state(st.clone()),
         };
-        if let Some(dir) = &static_dir {
+        if let Some(dir) = &html_dir {
             app = app.fallback_service(
                 ServeDir::new(dir)
                     // 默认 false: POST 到非文件路径会得 405 而进不了回落
@@ -516,9 +671,8 @@ impl HttpModule {
         } else if has_handler {
             app = app.fallback_service(fallback);
         }
-        // 无 static_dir 且无 catch-all: 未命中走 axum 默认 404
+        // 无 html 且无 catch-all: 未命中走 axum 默认 404
 
-        let (shutdown_tx, mut shutdown_rx) = tokio::sync::watch::channel(());
         let rs = RuntimeState::get(&lua);
         let report_state = rs.clone();
         let join = tokio::spawn(async move {
@@ -562,7 +716,15 @@ impl HttpModule {
         params: HashMap<String, String>,
         req: Request<Body>,
     ) -> Response<Body> {
-        let (parts, body) = req.into_parts();
+        let (mut parts, body) = req.into_parts();
+        // ws 路由: 先解析升级请求 (非升级请求 426); 真正升级等中间件与 schema 放行 (dispatch 回 101) 后再做
+        let upgrade = match &ctx.ws {
+            Some(_) => match WebSocketUpgrade::from_request_parts(&mut parts, &()).await {
+                Ok(u) => Some(u),
+                Err(_) => return Self::response(426, &[], b"websocket upgrade required"),
+            },
+            None => None,
+        };
         let bytes = match BodyExt::collect(Limited::new(body, MAX_REQUEST_BYTES)).await {
             Ok(c) => c.to_bytes(),
             Err(_) => return Self::response(413, &[], b"request body too large"),
@@ -600,10 +762,20 @@ impl HttpModule {
             req_table.set("query", parse_query(lua, parts.uri.query().unwrap_or(""))?)?;
             Ok(())
         })();
+        let ws_req = ctx.ws.as_ref().map(|_| req_table.clone());
         let result = match build {
-            Ok(()) => Self::dispatch(ctx, req_table, 0).await,
+            Ok(()) => Self::dispatch(ctx.clone(), req_table, 0).await,
             Err(e) => Err(e),
         };
+        // ws 路由放行 (dispatch 回 101): 交给 axum 升级, 后续会话走 ws_session
+        if let (Some(ws), Some(up), Some(req)) = (&ctx.ws, upgrade, ws_req) {
+            if matches!(
+                &result,
+                Ok(t) if t.get::<Option<u16>>("status").unwrap_or(None) == Some(101)
+            ) {
+                return Self::upgrade(ws.clone(), up, ctx.lua.clone(), req);
+            }
+        }
         match result {
             Ok(t) => {
                 let resp = (|| -> LuaResult<Response<Body>> {
@@ -661,6 +833,12 @@ impl HttpModule {
                             return Ok(bad_request(&ctx.lua, &errors)?);
                         }
                     }
+                    // ws 路由没有可直接调用的 handler: 放行即升级 (handle 看到 101 做 upgrade)
+                    if ctx.ws.is_some() {
+                        let t = ctx.lua.create_table()?;
+                        t.set("status", 101)?;
+                        return Ok(t);
+                    }
                     ctx.handler.call_async::<LuaValue>((req_table,)).await?
                 }
             };
@@ -695,6 +873,105 @@ impl HttpModule {
         builder
             .body(Body::from(body.to_vec()))
             .unwrap_or_else(|_| Response::new(Body::empty()))
+    }
+
+    /// 升级成立: 建句柄; 会话在升级完成后跑 (axum 自己 spawn 的任务拿不到 AbortHandle, 会话再 spawn 一次以便 track)
+    fn upgrade(
+        ctx: Arc<WsCtx>,
+        up: WebSocketUpgrade,
+        lua: Lua,
+        req_table: LuaTable,
+    ) -> Response<Body> {
+        let tx = Arc::new(Mutex::new(None::<mpsc::UnboundedSender<Message>>));
+        let ud = match lua.create_userdata(WsConn { tx: tx.clone() }) {
+            Ok(ud) => ud,
+            Err(e) => return Self::response(500, &[], e.to_string().as_bytes()),
+        };
+        let rs = RuntimeState::get(&lua);
+        up.on_upgrade(move |socket| async move {
+            let (sender, rx) = mpsc::unbounded_channel();
+            *tx.lock().unwrap() = Some(sender);
+            let join = tokio::spawn(ws_session(socket, rx, lua, ud, ctx, req_table));
+            rs.track_auto(join.abort_handle());
+            let _ = join.await;
+        })
+    }
+}
+
+/// 一条 ws 连接: 回调串行执行, on_close 恰好一次; 对端发 Close 则回 Close 帧完成关闭握手
+async fn ws_session(
+    mut socket: WebSocket,
+    mut rx: mpsc::UnboundedReceiver<Message>,
+    lua: Lua,
+    ud: LuaAnyUserData,
+    ctx: Arc<WsCtx>,
+    req_table: LuaTable,
+) {
+    let rs = RuntimeState::get(&lua);
+    if let Some(f) = &ctx.handlers.on_connect {
+        ws_call(&rs, f, (ud.clone(), req_table)).await;
+    }
+    let mut shutdown = ctx.shutdown.clone();
+    // (code, reason): 对端 Close 帧 = 帧里的; 本端 close = 传入的; 异常断开 = (None, 错误文本)
+    let mut close = (None, Some("connection closed".to_string()));
+    loop {
+        tokio::select! {
+            msg = socket.recv() => match msg {
+                Some(Ok(Message::Text(t))) => {
+                    ws_call(&rs, &ctx.handlers.on_message, (ud.clone(), t.as_str().to_string(), false)).await
+                }
+                Some(Ok(Message::Binary(b))) => match lua.create_string(b.as_ref()) {
+                    Ok(s) => ws_call(&rs, &ctx.handlers.on_message, (ud.clone(), s, true)).await,
+                    Err(e) => rs.report_error("ws callback", &e.to_string()).await,
+                },
+                Some(Ok(Message::Close(frame))) => {
+                    // 冲掉 tungstenite 已排队的 Close 回复, 完成关闭握手
+                    let _ = SinkExt::close(&mut socket).await;
+                    close = frame
+                        .map(|f| (Some(u16::from(f.code)), Some(f.reason.to_string())))
+                        .unwrap_or((None, None));
+                    break;
+                }
+                Some(Ok(_)) => {} // Ping/Pong: tungstenite 自动排队 Pong, 下次读/写前冲掉
+                Some(Err(e)) => {
+                    close = (None, Some(e.to_string()));
+                    break;
+                }
+                None => break,
+            },
+            out = rx.recv() => match out {
+                Some(Message::Close(frame)) => {
+                    close = match &frame {
+                        Some(f) => (Some(u16::from(f.code)), Some(f.reason.to_string())),
+                        None => (None, None),
+                    };
+                    let _ = socket.send(Message::Close(frame)).await;
+                    break;
+                }
+                Some(msg) => {
+                    if socket.send(msg).await.is_err() {
+                        close = (None, Some("send failed".to_string()));
+                        break;
+                    }
+                }
+                None => break,
+            },
+            _ = shutdown.changed() => {
+                // srv:close() / 脚本结束: 发 Close 帧断开, 不触发 on_close (与后台任务被中止同语义)
+                let _ = SinkExt::close(&mut socket).await;
+                return;
+            }
+        }
+    }
+    if let Some(f) = &ctx.handlers.on_close {
+        ws_call(&rs, f, (ud, close.0, close.1)).await;
+    }
+}
+
+/// 回调报错经 report_error 上报 (source "ws callback"), 不关闭连接
+async fn ws_call<A: IntoLuaMulti>(rs: &Arc<RuntimeState>, f: &LuaFunction, args: A) {
+    if let Err(e) = f.call_async::<()>(args).await {
+        rs.report_error("ws callback", &e.to_string()).await;
     }
 }
 
@@ -751,6 +1028,7 @@ fn parse_query(lua: &Lua, s: &str) -> LuaResult<LuaTable> {
 
 /// 注册服务端 API 到模块表
 pub(crate) fn register(lua: &'static Lua, module: &LuaTable) -> anyhow::Result<()> {
+    lua.register_userdata_type::<WsConn>(|_| {})?;
     lua.register_userdata_type::<HttpRouterUserData>(|_| {})?;
     lua.register_userdata_type::<HttpServer>(|_| {})?;
     module.set("serve", lua.create_async_function(HttpModule::serve)?)?;
@@ -957,7 +1235,7 @@ mod test {
         r:get('/api/ping', function(req) return 'ping:' .. req.method end)
         r:get('/api/users/{{id}}', function(req) return 'user ' .. req.params.id end)
         r:post('/api/users', function(req) return {{ status = 201, body = 'created ' .. req.body }} end)
-        addr_global = http.serve('127.0.0.1:0', r, {{ static_dir = '{dir}' }}):addr()
+        addr_global = http.serve('127.0.0.1:0', r, {{ html = '{dir}' }}):addr()
         "#,
             dir = lua_path(&dir)
         ))
@@ -1052,7 +1330,7 @@ mod test {
         lua.load(format!(
             r#"
         local http = require('http')
-        srv1_global = http.serve('127.0.0.1:0', {{ static_dir = '{dir}', spa = false }})
+        srv1_global = http.serve('127.0.0.1:0', {{ html = '{dir}', spa = false }})
         srv2_global = http.serve('127.0.0.1:0', function() return 'two' end)
         addr1_global = srv1_global:addr()
         addr2_global = srv2_global:addr()
@@ -1105,8 +1383,9 @@ mod test {
         local bad = {{
             function() http.serve('127.0.0.1:0') end,
             function() http.serve('127.0.0.1:0', http.router()) end,
-            function() http.serve('127.0.0.1:0', {{ static_dir = '{dir}/no-such-dir' }}) end,
-            function() http.serve('127.0.0.1:0', {{ static_dir = '{dir}' }}, {{}}) end,
+            function() http.serve('127.0.0.1:0', {{ html = '{dir}/no-such-dir' }}) end,
+            function() http.serve('127.0.0.1:0', {{ html = '{dir}' }}, {{}}) end,
+            function() http.serve('127.0.0.1:0', {{ static_dir = '{dir}' }}) end,
             function() r.get(r, 'users', fn) end,
             function() r.get(r, '/x/{{bad', fn) end,
             function() r.get(r, '/x/{{id}}/{{id}}', fn) end,
@@ -1688,5 +1967,158 @@ mod test {
         let v: serde_json::Value = serde_json::from_str(&res.text().await.unwrap()).unwrap();
         assert_eq!(v["page"], 1);
         RuntimeState::get(&lua).shutdown().await;
+    }
+
+    /// 发裸 HTTP 请求, 读到响应头结束 (ws 握手/短路场景用, 不依赖 http-client)
+    #[cfg(feature = "ws")]
+    async fn raw_http(addr: &str, req: &str) -> String {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let mut s = tokio::net::TcpStream::connect(addr).await.unwrap();
+        s.write_all(req.as_bytes()).await.unwrap();
+        let mut buf = Vec::new();
+        let mut chunk = [0u8; 4096];
+        loop {
+            let n = s.read(&mut chunk).await.unwrap();
+            buf.extend_from_slice(&chunk[..n]);
+            if n == 0 || buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                break;
+            }
+        }
+        String::from_utf8_lossy(&buf).to_string()
+    }
+
+    /// r:ws 全链路: 回声 (文本+二进制)、中间件短路、426/101、两端 on_close 的 code/reason
+    #[cfg(feature = "ws")]
+    #[tokio::test]
+    async fn ws_route_echo() {
+        use crate::module::LuaModule as _;
+        let lua = testing::lua_with::<HttpModule>();
+        crate::module::ws::ws::WsModule::registry(lua).unwrap();
+        lua.load(
+            r#"
+        local http, ws = require('http'), require('ws')
+        local r = http.router()
+        r:use(function(req, next) -- 中间件对 ws 路由照常生效
+            if req.path == '/locked' then return { status = 401, body = 'no' } end
+            return next(req)
+        end)
+        r:ws('/echo', {
+            on_message = function(w, data, binary) w:send('echo ' .. data, binary) end,
+            on_close = function(w, code, reason) close_global = tostring(code) .. ' ' .. tostring(reason) end,
+        })
+        r:ws('/locked', { on_message = function() end })
+        r:get('/plain', function() return 'ok' end)
+        addr_global = http.serve('127.0.0.1:0', r):addr()
+        ws.connect('ws://' .. addr_global .. '/echo', {
+            on_message = function(c, data, binary)
+                got_global, got_bin_global = data, binary
+                if data == 'echo hi' then c:send('two', true) else c:close(1000, 'bye') end
+            end,
+            on_close = function(c, code, reason) cli_global = tostring(code) .. ' ' .. tostring(reason) end,
+        }):send('hi')
+        "#,
+        )
+        .exec_async()
+        .await
+        .unwrap();
+        // 轮询等两端 on_close 回调落全局
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        let (mut got, mut got_bin, mut close_s, mut cli_s) =
+            (String::new(), false, String::new(), String::new());
+        let gstr = |k: &str| -> String {
+            lua.globals()
+                .get::<Option<String>>(k)
+                .unwrap()
+                .unwrap_or_default()
+        };
+        while tokio::time::Instant::now() < deadline {
+            got = gstr("got_global");
+            got_bin = lua
+                .globals()
+                .get::<Option<bool>>("got_bin_global")
+                .unwrap()
+                .unwrap_or(false);
+            close_s = gstr("close_global");
+            cli_s = gstr("cli_global");
+            if !close_s.is_empty() && !cli_s.is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        // 客户端收到文本回声后发二进制, 服务端按 binary=true 原样回
+        assert_eq!(got, "echo two");
+        assert!(got_bin);
+        // 本端 close(1000, 'bye'): 两端 on_close 都拿到同一组 code/reason
+        assert_eq!(close_s, "1000 bye");
+        assert_eq!(cli_s, "1000 bye");
+        let addr = lua.globals().get::<String>("addr_global").unwrap();
+        let key = "dGhlIHNhbXBsZSBub25jZQ==";
+        // 非升级请求 -> 426
+        let res = raw_http(
+            &addr,
+            "GET /echo HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n",
+        )
+        .await;
+        assert!(res.starts_with("HTTP/1.1 426"), "{res}");
+        // 合法握手 -> 101
+        let head = raw_http(
+            &addr,
+            &format!(
+                "GET /echo HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n"
+            ),
+        )
+        .await;
+        assert!(head.starts_with("HTTP/1.1 101"), "{head}");
+        // 中间件短路 (401) 优先于升级
+        let head = raw_http(
+            &addr,
+            &format!(
+                "GET /locked HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n"
+            ),
+        )
+        .await;
+        assert!(head.starts_with("HTTP/1.1 401"), "{head}");
+        // 普通路由不受影响
+        let res = raw_http(
+            &addr,
+            "GET /plain HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n",
+        )
+        .await;
+        assert!(res.contains("200") && res.contains("ok"), "{res}");
+        RuntimeState::get(lua).shutdown().await;
+    }
+
+    /// 注册期错误: 表校验、键校验、路径校验、同形状重复 (与普通路由互查)
+    #[tokio::test]
+    async fn ws_route_rejects_bad_handlers() {
+        let lua = testing::lua_with::<HttpModule>();
+        lua.load(
+            r#"
+        local http = require('http')
+        local r = http.router()
+        local fn = function() end
+        local cases = {
+            { function() r:ws('/a', fn) end, 'must be a table' },
+            { function() r:ws('/b', {}) end, "'on_message'" },
+            { function() r:ws('/c', { on_message = 'x' }) end, 'must be a function' },
+            { function() r:ws('/d', { on_message = fn, foo = fn }) end, 'unknown handler key' },
+            { function() r:ws('/e/{*a}/{*b}', { on_message = fn }) end, 'invalid route path' },
+        }
+        for _, c in ipairs(cases) do
+            local ok, err = pcall(c[1])
+            assert(not ok, 'expected error, got: ' .. tostring(err))
+            assert(tostring(err):find(c[2], 1, true), 'wrong error: ' .. tostring(err))
+        end
+        r:get('/dup', fn)
+        local ok, err = pcall(function() r:ws('/dup', { on_message = fn }) end)
+        assert(not ok and tostring(err):find('route already registered', 1, true), tostring(err))
+        r:ws('/x', { on_message = fn })
+        local ok2, err2 = pcall(function() r:post('/x', fn) end)
+        assert(not ok2 and tostring(err2):find('route already registered', 1, true), tostring(err2))
+        r:ws('/ok', { on_message = fn })
+        "#,
+        )
+        .exec()
+        .unwrap();
     }
 }

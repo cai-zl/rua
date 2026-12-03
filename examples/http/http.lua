@@ -63,7 +63,7 @@ r:use(function(req, next)
     return next(req)
 end)
 r:get("/api/me", function(req) return "hello " .. req.user.name end) -- handler 拿到认证中间件写入的 req.user
-local srv = http.serve("127.0.0.1:8080", r, { static_dir = "./examples" }) -- 未命中路由时回退静态文件/SPA index.html (spa = false 关闭 SPA 回落)
+local srv = http.serve("127.0.0.1:8080", r, { html = "./examples" }) -- html = 前端目录: 未命中路由时回退文件/SPA index.html (spa = false 关闭 SPA 回落)
 print(srv:addr())
 -- 旧写法 (单个 catch-all handler) 仍可用:
 -- local addr = http.serve("127.0.0.1:8080", function(req) return "pong " .. req.method end)

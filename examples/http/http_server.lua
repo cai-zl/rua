@@ -1,6 +1,6 @@
 -- 内嵌 HTTP 服务端示例: 路由 / 路径参数 / 声明式参数校验 (schema) / 鉴权 / query 解析 / 异步 handler / 文件下载 / 静态托管
 -- 运行: cargo run --features http-server -- lua examples/http/http_server.lua  (监听 http://127.0.0.1:8080, Ctrl-C 退出)
--- 须在仓库根目录运行: static_dir 与 /dl 的路径相对当前工作目录, 其它目录下启动会报 "static_dir is not a directory: ./examples/http"
+-- 须在仓库根目录运行: html 与 /dl 的路径相对当前工作目录, 其它目录下启动会报 "html is not a directory: ./examples/http"
 local http = require("http")
 local file = require("file")
 local path = require("path")
@@ -70,7 +70,7 @@ r:get("/api/boom", function(req)
 end)
 
 -- ===== 文件下载 =====
--- 方式 1: static_dir 托管整个目录 (见下方 http.serve 的 opts): 自动按扩展名给 content-type, 支持 Range 断点续传 (206)
+-- 方式 1: html 前端目录托管 (见下方 http.serve 的 opts): 自动按扩展名给 content-type, 支持 Range 断点续传 (206)
 -- 方式 2: handler 自己读文件并加 content-disposition, 强制浏览器按指定文件名下载 (整文件读进内存, 适合小文件)
 local function safe_rel(rel) -- 只允许 root 下的相对路径: 每段限 字母数字 _ - . , 拒绝 .. 穿越与绝对路径
     if rel == "" then return nil end
@@ -93,9 +93,18 @@ r:get("/dl/{*rest}", function(req)
     }
 end)
 
+-- ===== WebSocket =====
+-- r:ws(path, handlers): GET 升级为 WebSocket (非升级请求 426); handlers = { on_connect(ws, req), on_message(ws, data, binary), on_close(ws, code, reason) },
+-- on_message 必填; ws:send(data, binary?) / ws:close(code?, reason?); 回调报错经 rt.on_error 上报 (source "ws callback")
+r:ws("/ws", {
+    on_connect = function(ws, req) print("ws open " .. (req.headers["user-agent"] or "?")) end,
+    on_message = function(ws, data, binary) ws:send("echo " .. data, binary) end,
+    on_close = function(ws, code, reason) print("ws close " .. tostring(code) .. " " .. tostring(reason)) end,
+})
+
 -- ===== 启动 =====
--- 端口 0 = 随机可用端口; opts.static_dir: 未命中路由时按文件返回; spa = false 关闭 SPA index.html 回落
-local srv = http.serve("127.0.0.1:8080", r, { static_dir = "./examples/http" })
+-- 端口 0 = 随机可用端口; opts.html: 前端目录, 未命中路由时按文件返回; spa = false 关闭 SPA index.html 回落
+local srv = http.serve("127.0.0.1:8080", r, { html = "./examples/http" })
 print("listening on " .. srv:addr())
 -- 手测:
 --   curl -X POST -H "x-token: secret" -d '{"title":"a"}' http://127.0.0.1:8080/api/todo   -> 201
@@ -109,4 +118,5 @@ print("listening on " .. srv:addr())
 --   curl -X PUT http://127.0.0.1:8080/api/todo/1                                          -> 405
 --   curl -OJ http://127.0.0.1:8080/dl/foo/foo.tar.gz1                                     -> 按 content-disposition 下载
 --   curl -r 0-9 -i http://127.0.0.1:8080/foo/foo.tar.gz1                                  -> 206 断点续传 (静态)
+--   curl -i http://127.0.0.1:8080/ws  -> 426 (非升级请求); 客户端见 examples/ws/ws.lua
 rt.wait_ctrl_c()

@@ -249,7 +249,7 @@ r:use(function(req, next)               -- middleware (onion, registration order
     local res = next(req)               -- -> { status, headers, body } (string handler -> 200 text/plain, nil -> 404)
     res.headers = res.headers or {}; res.headers["x-request-id"] = id; return res   -- mutate req/res; return own table to short-circuit
 end)
-local srv = http.serve("127.0.0.1:8080", r, { static_dir = "dist", spa = true })
+local srv = http.serve("127.0.0.1:8080", r, { html = "dist", spa = true })
 srv:addr() srv:close()
 -- req = { method, path, headers = { lowercase = value }, body (raw string; a table when a body schema is declared),
 --          params = { id = "42" } (percent-decoded; empty on catch-all), query = { name = "v" | {v1, v2} } (always parsed) }
@@ -474,6 +474,13 @@ require("<name>")                        -- once `ext` is registered, auto-loads
   `http.download` for files). Per-request timeout via `timeout_ms`.
 - **rt.spawn**: always `:wait()` your handles — a function that fails in a
   handle nobody waits on is not reported.
+- **ws**: client is feature `ws`, server routes are `http-server`'s `r:ws` —
+  independent features; a connection needs both only because the bundled
+  example echoes against its own server. Callback errors go to `rt.on_error`
+  (source "ws callback") and do not close the connection; `srv:close()` /
+  script end drops connections without calling `on_close`. `send`/`close`
+  only enqueue; after the session ended (or on a dead connection) they raise
+  "websocket closed".
 - **http.serve**: binds the address you pass — keep 127.0.0.1 unless it must
   be reachable; request bodies over 10 MB get 413; the server lives only as
   long as the script (`rt.wait_ctrl_c()`); route paths use `{id}` (one
