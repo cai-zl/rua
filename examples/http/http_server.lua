@@ -95,7 +95,7 @@ end)
 
 -- ===== WebSocket =====
 -- r:ws(path, handlers): GET 升级为 WebSocket (非升级请求 426); handlers = { on_connect(ws, req), on_message(ws, data, binary), on_close(ws, code, reason) },
--- on_message 必填; ws:send(data, binary?) / ws:close(code?, reason?); 回调报错经 rt.on_error 上报 (source "ws callback")
+-- on_message 必填; ws:send(data, binary?) / ws:close(code?, reason?); 回调报错经 rt.on_error 上报 (source "ws callback"); 对端停止读取时待发队列超过 1 MiB 即断开 (on_close 收到 nil, "send queue full")
 r:ws("/ws", {
     on_connect = function(ws, req) print("ws open " .. (req.headers["user-agent"] or "?")) end,
     on_message = function(ws, data, binary) ws:send("echo " .. data, binary) end,

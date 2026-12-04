@@ -4,7 +4,10 @@ use std::{
     future::Future,
     path::PathBuf,
     pin::Pin,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
     time::Duration,
 };
 
@@ -35,6 +38,10 @@ use crate::core::state::RuntimeState;
 const MAX_REQUEST_BYTES: usize = 10 * 1024 * 1024;
 /// 脚本结束时的优雅停机上限; 超时后由 RuntimeState::shutdown 的任务中止兜底
 const GRACEFUL_SHUTDOWN: Duration = Duration::from_secs(5);
+
+/// 单条 ws 连接的待发队列字节上限: 对端停止读取 (TCP 窗口关闭) 时 socket.send 一直挂起,
+/// 入队超过上限即断开该连接, 否则内存随推送无限增长
+const MAX_WS_QUEUE_BYTES: usize = 1024 * 1024;
 
 /// 支持的注册方法名 -> axum 过滤器 (None = all); r:get/post/... 与 r:add 共用
 const METHODS: &[(&str, Option<MethodFilter>)] = &[
@@ -487,6 +494,17 @@ struct WsCtx {
 /// 回调拿到的连接句柄: 发送端共享, 会话任务独占接收端; 会话结束后 send/close 报 "websocket closed"
 struct WsConn {
     tx: Arc<Mutex<Option<mpsc::UnboundedSender<Message>>>>,
+    /// 已入队未发出的字节数 (push 加, 会话取走时减), 超过 MAX_WS_QUEUE_BYTES 判定对端停止读取
+    queued: Arc<AtomicUsize>,
+    /// 超限信号: 唤醒卡在 socket.send 的会话任务去断开连接
+    kick: watch::Sender<()>,
+}
+
+/// 会话任务的出站侧: 接收端 + 待发字节计数 + 超限信号 (后两者与 WsConn 共享)
+struct WsOutbox {
+    rx: mpsc::UnboundedReceiver<Message>,
+    queued: Arc<AtomicUsize>,
+    kick: watch::Receiver<()>,
 }
 
 fn ws_closed() -> LuaError {
@@ -501,11 +519,34 @@ fn close_frame(code: Option<u16>, reason: Option<String>) -> Message {
     }))
 }
 
+/// ws Message 的字节长度 (队列计数用; Close 是控制帧, 按最小帧头算)
+fn msg_len(msg: &Message) -> usize {
+    match msg {
+        Message::Text(t) => t.len(),
+        Message::Binary(b) | Message::Ping(b) | Message::Pong(b) => b.len(),
+        Message::Close(_) => 2,
+    }
+}
+
 impl WsConn {
     fn push(&self, msg: Message) -> LuaResult<()> {
         let guard = self.tx.lock().unwrap();
         let tx = guard.as_ref().ok_or_else(ws_closed)?;
-        tx.send(msg).map_err(|_| ws_closed())
+        // 会话已断开时队列计数不再被取走, 先按已关闭报错, 避免死后 send 误报 "send queue full"
+        if tx.is_closed() {
+            return Err(ws_closed());
+        }
+        let bytes = msg_len(&msg);
+        if self.queued.fetch_add(bytes, Ordering::Relaxed) + bytes > MAX_WS_QUEUE_BYTES {
+            self.queued.fetch_sub(bytes, Ordering::Relaxed);
+            let _ = self.kick.send_replace(());
+            return Err(LuaError::RuntimeError("websocket send queue full".into()));
+        }
+        if tx.send(msg).is_err() {
+            self.queued.fetch_sub(bytes, Ordering::Relaxed);
+            return Err(ws_closed());
+        }
+        Ok(())
     }
 
     /// send(data, binary?): 默认文本帧 (要求合法 UTF-8), binary = true 发原始字节
@@ -885,7 +926,13 @@ impl HttpModule {
         req_table: LuaTable,
     ) -> Response<Body> {
         let tx = Arc::new(Mutex::new(None::<mpsc::UnboundedSender<Message>>));
-        let ud = match lua.create_userdata(WsConn { tx: tx.clone() }) {
+        let queued = Arc::new(AtomicUsize::new(0));
+        let (kick_tx, kick_rx) = watch::channel(());
+        let ud = match lua.create_userdata(WsConn {
+            tx: tx.clone(),
+            queued: queued.clone(),
+            kick: kick_tx,
+        }) {
             Ok(ud) => ud,
             Err(e) => return Self::response(500, &[], e.to_string().as_bytes()),
         };
@@ -893,7 +940,18 @@ impl HttpModule {
         up.on_upgrade(move |socket| async move {
             let (sender, rx) = mpsc::unbounded_channel();
             *tx.lock().unwrap() = Some(sender);
-            let join = tokio::spawn(ws_session(socket, rx, lua, ud, ctx, req_table));
+            let join = tokio::spawn(ws_session(
+                socket,
+                WsOutbox {
+                    rx,
+                    queued,
+                    kick: kick_rx,
+                },
+                lua,
+                ud,
+                ctx,
+                req_table,
+            ));
             rs.track_auto(join.abort_handle());
             let _ = join.await;
         })
@@ -903,7 +961,7 @@ impl HttpModule {
 /// 一条 ws 连接: 回调串行执行, on_close 恰好一次; 对端发 Close 则回 Close 帧完成关闭握手
 async fn ws_session(
     mut socket: WebSocket,
-    mut rx: mpsc::UnboundedReceiver<Message>,
+    mut outbox: WsOutbox,
     lua: Lua,
     ud: LuaAnyUserData,
     ctx: Arc<WsCtx>,
@@ -941,7 +999,7 @@ async fn ws_session(
                 }
                 None => break,
             },
-            out = rx.recv() => match out {
+            out = outbox.rx.recv() => match out {
                 Some(Message::Close(frame)) => {
                     close = match &frame {
                         Some(f) => (Some(u16::from(f.code)), Some(f.reason.to_string())),
@@ -951,8 +1009,15 @@ async fn ws_session(
                     break;
                 }
                 Some(msg) => {
-                    if socket.send(msg).await.is_err() {
-                        close = (None, Some("send failed".to_string()));
+                    outbox.queued.fetch_sub(msg_len(&msg), Ordering::Relaxed);
+                    // 对端停止读取时 send 一直挂起: 靠 push 发来的超限信号打断, 断开本连接
+                    let failed = tokio::select! {
+                        biased;
+                        _ = outbox.kick.changed() => Some("send queue full"),
+                        r = socket.send(msg) => r.is_err().then_some("send failed"),
+                    };
+                    if let Some(why) = failed {
+                        close = (None, Some(why.to_string()));
                         break;
                     }
                 }
@@ -2087,6 +2152,94 @@ mod test {
         )
         .await;
         assert!(res.contains("200") && res.contains("ok"), "{res}");
+        RuntimeState::get(lua).shutdown().await;
+    }
+
+    /// 对端停止读取: 内核缓冲填满后 send 挂起, 待发队列超过 MAX_WS_QUEUE_BYTES 时
+    /// send 报 "websocket send queue full", 会话随即断开 (on_close 收到 nil, "send queue full"),
+    /// 之后 send 报 "websocket closed"
+    #[cfg(feature = "rt")]
+    #[tokio::test]
+    async fn ws_route_drops_stalled_client() {
+        use crate::module::LuaModule as _;
+        use crate::module::rt::rt::RtModule;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let lua = testing::lua_with::<HttpModule>();
+        RtModule::registry(lua).unwrap();
+        lua.load(
+            r#"
+        local http = require('http')
+        local r = http.router()
+        r:ws('/push', {
+            on_message = function() end,
+            on_connect = function(w) srv_global = w end,
+            on_close = function(w, code, reason) close_global = tostring(code) .. ' ' .. tostring(reason) end,
+        })
+        addr_global = http.serve('127.0.0.1:0', r):addr()
+        "#,
+        )
+        .exec_async()
+        .await
+        .unwrap();
+        // 原始握手后不再读 = 对端停止读取
+        let addr = lua.globals().get::<String>("addr_global").unwrap();
+        let mut peer = tokio::net::TcpStream::connect(&addr).await.unwrap();
+        peer.write_all(b"GET /push HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n").await.unwrap();
+        let (mut head, mut byte) = (Vec::new(), [0u8; 1]);
+        while !head.ends_with(b"\r\n\r\n") {
+            peer.read_exact(&mut byte).await.unwrap();
+            head.push(byte[0]);
+        }
+        assert!(
+            head.starts_with(b"HTTP/1.1 101"),
+            "{}",
+            String::from_utf8_lossy(&head)
+        );
+        // 等 on_connect 把句柄落全局
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        while lua
+            .globals()
+            .get::<Option<LuaAnyUserData>>("srv_global")
+            .unwrap()
+            .is_none()
+        {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "on_connect not called"
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        lua.load(
+            r#"
+        local rt = require('rt')
+        local chunk = string.rep('x', 64 * 1024)
+        for _ = 1, 2000 do
+            rt.sleep(1)   -- 让会话任务去写 socket: 内核缓冲满后卡在 send, 后续入队攒到上限
+            local ok, err = pcall(function() srv_global:send(chunk) end)
+            if not ok then err_global = tostring(err); break end
+        end
+        for _ = 1, 200 do
+            if close_global then
+                local ok, err = pcall(function() srv_global:send('x') end)
+                if not ok and tostring(err):find('websocket closed', 1, true) then after_global = tostring(err); break end
+            end
+            rt.sleep(10)
+        end
+        "#,
+        )
+        .exec_async()
+        .await
+        .unwrap();
+        let gstr = |k: &str| -> String {
+            lua.globals()
+                .get::<Option<String>>(k)
+                .unwrap()
+                .unwrap_or_default()
+        };
+        assert!(gstr("err_global").contains("websocket send queue full"));
+        assert_eq!(gstr("close_global"), "nil send queue full");
+        assert!(gstr("after_global").contains("websocket closed"));
+        drop(peer);
         RuntimeState::get(lua).shutdown().await;
     }
 

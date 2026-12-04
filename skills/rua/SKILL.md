@@ -262,13 +262,14 @@ r:ws("/ws", { on_message = function(ws, data, binary) ws:send("echo " .. data, b
               on_close = function(ws, code, reason) end })  -- optional: exactly once per connection
 -- r:ws registers a GET route upgraded to websocket (non-upgrade request -> 426; middleware/schema run first, a short-circuit response is returned as-is);
 -- handlers = { on_connect?, on_message, on_close? }, all functions, unknown keys raise at registration (what = "ws route")
+-- ws:send only enqueues (<= 1 MiB queued per connection); a peer that stops reading is dropped once the backlog exceeds it: that send raises "websocket send queue full", on_close sees nil, "send queue full", later sends raise "websocket closed" (reconnect + on_connect snapshot is the recovery path)
 
 local ws = require("ws")                     -- feature ws (client module, independent of http-server)
 local conn = ws.connect("ws://host/path", {  -- url must start with ws:// or wss://; handshake failure raises "ws connect <url> failed: .."
     on_message = function(conn, data, binary) end,  -- required (what = "ws.connect"; no on_connect)
     on_close = function(conn, code, reason) end,    -- optional: peer close = frame code/reason, own close = values passed, abnormal drop = nil, error text
 })
-conn:send(data, binary?)                     -- text frame by default (invalid UTF-8 raises); binary = true sends raw bytes; enqueue only
+conn:send(data, binary?)                     -- text frame by default (invalid UTF-8 raises); binary = true sends raw bytes; enqueue only; > 1 MiB queued (peer stopped reading) raises "websocket send queue full" and drops the connection (on_close: nil, "send queue full")
 conn:close(code?, reason?)                   -- default 1000 + ""; after the session ended raises "websocket closed"
 
 local tcp = require("tcp")
@@ -480,7 +481,11 @@ require("<name>")                        -- once `ext` is registered, auto-loads
   (source "ws callback") and do not close the connection; `srv:close()` /
   script end drops connections without calling `on_close`. `send`/`close`
   only enqueue; after the session ended (or on a dead connection) they raise
-  "websocket closed".
+  "websocket closed". Each connection queues at most 1 MiB; a peer that stops
+  reading (frozen tab, dead network) is dropped once the backlog exceeds it —
+  the overflowing `send` raises "websocket send queue full", `on_close` gets
+  `nil, "send queue full"`, queued frames are discarded, single frames over
+  1 MiB are rejected the same way.
 - **http.serve**: binds the address you pass — keep 127.0.0.1 unless it must
   be reachable; request bodies over 10 MB get 413; the server lives only as
   long as the script (`rt.wait_ctrl_c()`); route paths use `{id}` (one
