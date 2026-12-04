@@ -34,7 +34,7 @@ rua init [--full]   # 已自行建好目录并进入时: 在当前空目录生�
 | `cache` | `cache` | 进程内 KV 缓存：get / set / del / has / keys / len / clear；set 支持可选 TTL（过期惰性删除）。**推荐优先使用**；需要跨进程共享/持久化时 `cache.use(redis)` 切到 redis，connect / close 也走 cache，调用点不改 |
 | `task` | `rt` | 任务调度：once 用 `run`，loop / delay / cron 用 `start`，支持参数、`repeat_run`、`:stop()` 取消、可选 handler 超时；cron 任务支持表达式（5/6 段，按本地时间）；间隔从上次运行结束起算，handler 慢于间隔也不会背靠背连发 |
 | `rt` | `rt` | 定时执行 `schedule`（返回句柄 `:stop()`，可选超时）、单次执行脚本/函数 `execute`、加载脚本为函数、后台错误钩子 `on_error`、等待 Ctrl+C（`wait_ctrl_c`）、并发执行 `spawn`（后台执行函数，句柄 `:wait` / `:stop`）、退出前钩子 `on_shutdown`、优雅退出 `exit`（可带退出码）、休眠 `sleep`（毫秒，异步） |
-| `cmd` | `std` | 外部进程：`exec`（等待并捕获输出）、`run`（等待并实时透传输出）、`output`（返回 code / stdout / stderr，非零不报错）、`spawn`（后台执行，返回句柄 `pid / wait / kill / exit_code`）；`cmd.new(prog)` 构造器：`arg / args / cwd / env` + `exec / run / spawn / output` |
+| `cmd` | `std` | 外部进程：`exec`（等待并捕获输出）、`run`（等待并实时透传输出）、`output`（返回 code / stdout / stderr，非零不报错）、`spawn`（后台执行，返回句柄 `pid / wait / kill / exit_code`）；`cmd.new(prog)` 构造器：`arg / args / cwd / env` + `exec / run / spawn / output`；命令为独立 OS 子进程（`CreateProcess`，有自己的 PID，任务管理器单独可见），不经 shell——shell 内建命令（如 Windows `dir`）或 `.bat`/`.cmd` 需自行显式调用 `cmd /c`；脚本结束未退出的子进程会被连带终止 |
 | `file` | `std` | 文本与二进制读写（`read_bytes` / `write_bytes`）、元信息 `metadata`、读写删、目录操作 |
 | `tar` | `archive` | tar.gz 读取解包：`read_gz(path)` → 句柄 `:len()` / `:files()` / `:read_string(name)` / `:save(name, dest)` / `:extract(dir)`（与 `zip` 句柄同 API） |
 | `zip` | `archive` | zip 读取解包：`read(path)` → 句柄 API 与 `tar` 一致；压缩算法支持 store/deflate/bzip2/zstd/lzma（ppmd、xz、deflate64 与加密条目读取时报 `Compression method not supported`） |

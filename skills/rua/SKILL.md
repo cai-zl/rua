@@ -525,6 +525,11 @@ require("<name>")                        -- once `ext` is registered, auto-loads
 - **tar/zip**: `:len()`/`:files()`/`:save()`/`:read_string()` re-scan the
   archive per call — fine for a few members, O(n²) over a big package (use
   `:extract` once instead).
+- **cmd spawns real processes**: each command is an independent OS child
+  process with its own PID (visible in task manager); not run through a
+  shell — shell builtins (Windows `dir`) and `.bat`/`.cmd` targets need an
+  explicit `cmd /c` invocation; leftover children are killed when the
+  script ends.
 - **cmd.run vs cmd.exec**: `run` streams output live (build-style tasks,
   stderr included) and raises on nonzero exit; `exec` captures stdout and
   only surfaces stderr in the error text.
