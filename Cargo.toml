@@ -11,7 +11,7 @@ rt = ["dep:cron"]
 archive = ["dep:flate2", "dep:tar", "dep:zip"]
 http = ["http-client", "http-server"]
 http-client = ["dep:reqwest", "dep:rustls"]
-http-server = ["dep:axum", "dep:http-body-util", "dep:tower-http", "dep:form_urlencoded", "axum/ws", "dep:futures-util"]
+http-server = ["dep:axum", "dep:http-body-util", "dep:hyper", "dep:hyper-util", "dep:tower-http", "dep:form_urlencoded", "axum/ws", "dep:futures-util"]
 socket = []
 ws = ["dep:tokio-tungstenite", "dep:rustls", "dep:futures-util"]
 mq = ["dep:rumqttc", "dep:rustls"]
@@ -67,6 +67,9 @@ hmac = { version = "0.12", optional = true }
 md-5 = { version = "0.10", optional = true }
 percent-encoding = { version = "2", optional = true }
 http-body-util = { version = "0.1", optional = true }
+hyper = { version = "1", default-features = false, features = ["http1", "server"], optional = true }
+# TokioIo: hyper 1.x 的 Read/Write (rt trait) <-> tokio AsyncRead/AsyncWrite 互转 (升级隧道用)
+hyper-util = { version = "0.1", default-features = false, features = ["tokio"], optional = true }
 cron = { version = "0.17", optional = true }
 toml = { version = "1", optional = true }
 tower-http = { version = "0.6", default-features = false, features = ["fs"], optional = true }

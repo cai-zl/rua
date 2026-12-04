@@ -1,4 +1,4 @@
-//! HTTP 服务端: http.router (按方法+路径注册) + http.serve (axum) + 静态文件/SPA 托管
+//! HTTP 服务端: http.router (按方法+路径注册) + http.serve (axum) + 静态文件/SPA 托管 + 反向代理 (r:proxy, 转发实现见 proxy.rs)
 use std::{
     collections::{HashMap, HashSet},
     future::Future,
@@ -19,11 +19,12 @@ use axum::{
         FromRequestParts, Path, State,
         ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade},
     },
-    http::{Method, Request, Response},
+    http::{HeaderValue, Method, Request, Response, request::Parts},
     routing::{MethodFilter, any, on},
 };
 use futures_util::SinkExt;
 use http_body_util::{BodyExt, Limited};
+use hyper::upgrade::OnUpgrade;
 use mlua::UserDataRefMut;
 use mlua::prelude::*;
 use tokio::sync::{mpsc, watch};
@@ -59,10 +60,15 @@ const METHODS: &[(&str, Option<MethodFilter>)] = &[
 struct Route {
     filter: Option<MethodFilter>,
     path: String,
-    handler: LuaFunction,
+    /// Lua handler (ws / 代理路由为 None: 前者直接升级, 后者由链尾的转发步骤接管)
+    handler: Option<LuaFunction>,
     schema: Option<Arc<Schema>>,
     /// ws 路由的回调表; handler 字段存 on_message 克隆但不参与分发 (dispatch 对 ws 路由直接回 101)
     ws: Option<Arc<WsHandlers>>,
+    /// 代理目标 (非代理路由为 None)
+    proxy: Option<Arc<ProxyTarget>>,
+    /// 路由级静态目录 (静态路由为 Some: 无 handler, 链尾直接读文件回响应表)
+    static_dir: Option<Arc<String>>,
 }
 
 /// http.router() 返回的路由对象: 按方法+路径注册 Lua handler
@@ -84,15 +90,18 @@ impl HttpRouterUserData {
 
     /// 校验路径语法与 schema、检查冲突后再登记 (axum 的 route 对非法/冲突路径直接 panic,
     /// release 下 panic = "abort" 会杀进程, 必须先拦)
+    #[allow(clippy::too_many_arguments)]
     fn push(
         &mut self,
         lua: &Lua,
         name: &str,
         filter: Option<MethodFilter>,
         path: &str,
-        handler: LuaFunction,
+        handler: Option<LuaFunction>,
         schema: Option<LuaTable>,
         ws: Option<Arc<WsHandlers>>,
+        proxy: Option<Arc<ProxyTarget>>,
+        static_dir: Option<Arc<String>>,
     ) -> LuaResult<()> {
         Self::validate_route(path)?;
         let norm = Self::normalize(path);
@@ -112,6 +121,8 @@ impl HttpRouterUserData {
             handler,
             schema,
             ws,
+            proxy,
+            static_dir,
         });
         Ok(())
     }
@@ -169,11 +180,90 @@ impl HttpRouterUserData {
         out
     }
 
+    /// r:proxy(prefix, upstream): prefix 下全部方法的路由, 请求流式转发到 upstream (转发见 proxy.rs::forward);
+    /// prefix 为 "" 表示整站 (/{*rest}), 否则须是 "/api" 形式的字面路径; upstream 须是 http(s) 基地址 (可带路径, 不带 query/fragment)
+    fn proxy(this: &mut Self, lua: &Lua, prefix: &str, upstream: &str) -> LuaResult<()> {
+        #[cfg(not(feature = "http-client"))]
+        {
+            let _ = (this, lua, prefix, upstream);
+            Err(LuaError::RuntimeError(
+                "r:proxy needs the http-client feature; rebuild with --features http-client".into(),
+            ))
+        }
+        #[cfg(feature = "http-client")]
+        {
+            let target = ProxyTarget::new(prefix, upstream)?;
+            this.push(
+                lua,
+                "proxy",
+                None,
+                &format!("{prefix}/{{*rest}}"),
+                None,
+                None,
+                None,
+                Some(Arc::new(target)),
+                None,
+            )
+        }
+    }
+
+    /// r:add({ path, static = 目录 }) / r:mount 文件形态: prefix 下的静态文件路由 (GET/HEAD),
+    /// 请求路径剥掉 prefix 后在目录里找文件, 链尾直接读文件回响应表 (中间件照常包裹)
+    fn static_route(this: &mut Self, lua: &Lua, prefix: &str, dir: &str) -> LuaResult<()> {
+        validate_prefix("static", prefix)?;
+        // 登记期一次性 stat (非请求路径), 目录不存在直接报错, 与 serve 的 html 检查同口径
+        if !std::path::Path::new(dir).is_dir() {
+            return Err(LuaError::RuntimeError(format!(
+                "static dir is not a directory: {dir:?}"
+            )));
+        }
+        this.push(
+            lua,
+            "static",
+            None,
+            &format!("{prefix}/{{*rest}}"),
+            None,
+            None,
+            None,
+            None,
+            Some(Arc::new(dir.to_string())),
+        )?;
+        if prefix.is_empty() {
+            // matchit 的空通配不匹配: "/{*rest}" 不接 "/", "/" 单独登记 (-> index.html)
+            return this.push(
+                lua,
+                "static",
+                None,
+                "/",
+                None,
+                None,
+                None,
+                None,
+                Some(Arc::new(dir.to_string())),
+            );
+        }
+        // matchit 不把 "/st" 落到 "/st/{*rest}" (通配前必须有非空段): 裸前缀再登记一条 (-> index.html)。
+        // 尾斜杠 "/st/" 不由静态路由接管, 落到 html/SPA/404
+        this.push(
+            lua,
+            "static",
+            None,
+            prefix,
+            None,
+            None,
+            None,
+            None,
+            Some(Arc::new(dir.to_string())),
+        )
+    }
+
     /// r:add(route): 登记一条路由表 — r:get/post/... 的三个参数摊成表:
     /// { method, path, handler, [params = {...}, query = {...}, body = {...}] }
     fn add(&mut self, lua: &Lua, route: &LuaTable) -> LuaResult<()> {
         let (mut method, mut path, mut handler) = (None, None, None);
         let (mut params, mut query, mut body) = (None, None, None);
+        let mut proxy_upstream = None;
+        let mut static_dir = None;
         for pair in route.pairs::<LuaValue, LuaValue>() {
             let (key, value) = pair?;
             let LuaValue::String(ks) = &key else {
@@ -224,12 +314,63 @@ impl HttpRouterUserData {
                         )));
                     }
                 },
+                "proxy" => match &value {
+                    LuaValue::String(s) => proxy_upstream = Some(s.to_str()?.to_string()),
+                    other => {
+                        return Err(LuaError::RuntimeError(format!(
+                            "route table 'proxy' must be an upstream url string, got {}",
+                            other.type_name()
+                        )));
+                    }
+                },
+                "static" => match &value {
+                    LuaValue::String(s) => static_dir = Some(s.to_str()?.to_string()),
+                    other => {
+                        return Err(LuaError::RuntimeError(format!(
+                            "route table 'static' must be a directory path string, got {}",
+                            other.type_name()
+                        )));
+                    }
+                },
                 other => {
                     return Err(LuaError::RuntimeError(format!(
                         "unknown route key: '{other}'"
                     )));
                 }
             }
+        }
+        if let Some(dir) = static_dir {
+            let path = path.ok_or_else(|| {
+                LuaError::RuntimeError("route table with 'static' must have a 'path' string".into())
+            })?;
+            if method.is_some()
+                || handler.is_some()
+                || params.is_some()
+                || query.is_some()
+                || body.is_some()
+                || proxy_upstream.is_some()
+            {
+                return Err(LuaError::RuntimeError(
+                    "route table with 'static' takes only path and static (use one file per route kind)".into(),
+                ));
+            }
+            return Self::static_route(self, lua, &path, &dir);
+        }
+        if let Some(upstream) = proxy_upstream {
+            let path = path.ok_or_else(|| {
+                LuaError::RuntimeError("route table with 'proxy' must have a 'path' string".into())
+            })?;
+            if method.is_some()
+                || handler.is_some()
+                || params.is_some()
+                || query.is_some()
+                || body.is_some()
+            {
+                return Err(LuaError::RuntimeError(
+                    "route table with 'proxy' takes only path and proxy (all methods are forwarded)".into(),
+                ));
+            }
+            return Self::proxy(self, lua, &path, &upstream);
         }
         let name = method.as_deref().unwrap_or("");
         let (name, filter) = METHODS
@@ -264,7 +405,17 @@ impl HttpRouterUserData {
         } else {
             None
         };
-        self.push(lua, name, filter, &path, handler, schema, None)
+        self.push(
+            lua,
+            name,
+            filter,
+            &path,
+            Some(handler),
+            schema,
+            None,
+            None,
+            None,
+        )
     }
 
     /// r:mount(path): 递归挂载磁盘上的 handler 文件 (文件 return 一张 r:add 的路由表),
@@ -365,7 +516,17 @@ impl LuaUserData for HttpRouterUserData {
                 move |lua,
                       this,
                       (path, handler, schema): (String, LuaFunction, Option<LuaTable>)| {
-                    this.push(lua, *name, *filter, &path, handler, schema, None)
+                    this.push(
+                        lua,
+                        *name,
+                        *filter,
+                        &path,
+                        Some(handler),
+                        schema,
+                        None,
+                        None,
+                        None,
+                    )
                 },
             );
         }
@@ -383,13 +544,22 @@ impl LuaUserData for HttpRouterUserData {
                 "ws",
                 Some(MethodFilter::GET),
                 &path,
-                h.on_message.clone(),
+                Some(h.on_message.clone()),
                 None,
                 Some(Arc::new(h)),
+                None,
+                None,
             )
         });
         // 路由表登记 (r:add), 与内联写法等价
         methods.add_method_mut("add", |lua, this, route: LuaTable| this.add(lua, &route));
+        // r:proxy(prefix, upstream): 流式反向代理 (只开 http-server 时报错指明缺的 feature)
+        methods.add_method_mut(
+            "proxy",
+            |lua, mut this, (prefix, upstream): (String, String)| {
+                Self::proxy(&mut this, lua, &prefix, &upstream)
+            },
+        );
         // 递归挂载 handler 文件
         methods.add_async_method_mut("mount", |lua, this, path: String| {
             Self::mount(lua.clone(), this, path)
@@ -420,16 +590,66 @@ impl LuaUserData for HttpServer {
     }
 }
 
+/// 代理/静态路由前缀校验: "" (整站) 或 "/api" 形式的字面路径 (两种路由共用; what 用于错误文本)
+pub(super) fn validate_prefix(what: &str, prefix: &str) -> LuaResult<()> {
+    if !prefix.is_empty()
+        && (!prefix.starts_with('/') || prefix.ends_with('/') || prefix.contains('{'))
+    {
+        return Err(LuaError::RuntimeError(format!(
+            "{what} prefix must be \"\" or a literal path like \"/api\" (starts with '/', no trailing '/', no '{{'): {prefix:?}"
+        )));
+    }
+    Ok(())
+}
+
 /// 单条路由 / catch-all 的上下文, 各自一份
 struct RouteCtx {
     lua: Lua,
-    handler: LuaFunction,
+    handler: Option<LuaFunction>,
     middlewares: Vec<LuaFunction>,
     /// 路由级参数校验 (catch-all 为 None)
     schema: Option<Arc<Schema>>,
     /// ws 路由的会话上下文 (普通路由为 None)
     ws: Option<Arc<WsCtx>>,
+    /// 代理目标 (非代理路由为 None)
+    proxy: Option<Arc<ProxyTarget>>,
+    /// 静态路由的目录 (非静态路由为 None)
+    static_dir: Option<Arc<String>>,
 }
+
+/// 代理路由的目标 (r:proxy / 路由表 proxy 字段); 只在同时开 http-client 时才会构造
+#[cfg_attr(not(feature = "http-client"), allow(dead_code))]
+pub(super) struct ProxyTarget {
+    /// 被代理的路由前缀, "" 表示整站
+    pub(super) prefix: String,
+    /// 上游基地址 (已去末尾 /, 无 query/fragment), 请求路径剥掉 prefix 后直接拼在后面
+    pub(super) upstream: String,
+}
+
+/// 代理带回来的上游响应体流: 放在响应表的 body 上时 handle 不落内存, 边收边发
+#[cfg_attr(not(feature = "http-client"), allow(dead_code))]
+pub(super) struct StreamBody(pub(super) Body);
+
+/// 双向流的对象安全别名: trait object 不能直接组合两个非自动 trait, 用空 trait + blanket impl 汇合
+#[cfg_attr(not(feature = "http-client"), allow(dead_code))]
+pub(super) trait Duplex:
+    tokio::io::AsyncRead + tokio::io::AsyncWrite + Send + Unpin
+{
+}
+#[cfg_attr(not(feature = "http-client"), allow(dead_code))]
+impl<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Send + Unpin> Duplex for T {}
+
+/// 协议升级 (如后端的 WebSocket) 握手成功后的上游连接: handle 回 101 给客户端后, 与客户端的升级连接接成字节隧道
+#[cfg_attr(not(feature = "http-client"), allow(dead_code))]
+pub(super) struct UpgradeTunnel(pub(super) Box<dyn Duplex>);
+
+#[cfg_attr(not(feature = "http-client"), allow(dead_code))]
+impl LuaUserData for StreamBody {}
+#[cfg_attr(not(feature = "http-client"), allow(dead_code))]
+impl LuaUserData for UpgradeTunnel {}
+
+/// 代理路由的原始请求体: handle 放入, 中间件链尾的转发步骤取走 (中间件之间按 Arc 共享)
+type BodySlot = Arc<Mutex<Option<Body>>>;
 
 /// 无 handler 时的回落状态 (SPA 的 index 内容)
 struct ServerState {
@@ -687,6 +907,8 @@ impl HttpModule {
                             shutdown: shutdown_rx.clone(),
                         })
                     }),
+                    proxy: route.proxy,
+                    static_dir: route.static_dir,
                 })),
             );
         }
@@ -696,10 +918,12 @@ impl HttpModule {
         let fallback = match catch_all {
             Some(h) => any(lua_route_plain).with_state(Arc::new(RouteCtx {
                 lua: lua.clone(),
-                handler: h,
+                handler: Some(h),
                 middlewares: vec![],
                 schema: None,
                 ws: None,
+                proxy: None,
+                static_dir: None,
             })),
             None => any(spa_route).with_state(st.clone()),
         };
@@ -754,6 +978,8 @@ impl HttpModule {
 
     /// 单个请求 -> 响应; 任何一步出错都转成 413/400/404/500 响应, 不让连接任务失败
     /// (400 = 路由 schema 校验失败, 由 validate::bad_request 生成, 见 dispatch)
+    /// 代理路由 (ctx.proxy): 请求体不读入内存, 由链尾流式转发, 响应表的 body 是流句柄
+    /// 协议升级请求 (后端的 WebSocket): 链尾已与上游握手, 这里回 101 并接成字节隧道
     async fn handle(
         ctx: Arc<RouteCtx>,
         params: HashMap<String, String>,
@@ -768,9 +994,16 @@ impl HttpModule {
             },
             None => None,
         };
-        let bytes = match BodyExt::collect(Limited::new(body, MAX_REQUEST_BYTES)).await {
-            Ok(c) => c.to_bytes(),
-            Err(_) => return Self::response(413, &[], b"request body too large"),
+        // 代理路由不读请求体 (无大小上限): 原始流放进 slot 交给链尾流式转发, Lua 侧 req.body 为 nil
+        let mut stream: Option<BodySlot> = None;
+        let bytes = if ctx.proxy.is_some() {
+            stream = Some(Arc::new(Mutex::new(Some(body))));
+            None
+        } else {
+            match BodyExt::collect(Limited::new(body, MAX_REQUEST_BYTES)).await {
+                Ok(c) => Some(c.to_bytes()),
+                Err(_) => return Self::response(413, &[], b"request body too large"),
+            }
         };
         let lua = &ctx.lua;
         let req_table = match lua.create_table() {
@@ -795,7 +1028,9 @@ impl HttpModule {
                 )?;
             }
             req_table.set("headers", headers)?;
-            req_table.set("body", lua.create_string(&bytes)?)?;
+            if let Some(bytes) = &bytes {
+                req_table.set("body", lua.create_string(bytes)?)?;
+            }
             let params_table = lua.create_table()?;
             for (k, v) in &params {
                 params_table.set(k.as_str(), v.as_str())?;
@@ -807,7 +1042,7 @@ impl HttpModule {
         })();
         let ws_req = ctx.ws.as_ref().map(|_| req_table.clone());
         let result = match build {
-            Ok(()) => Self::dispatch(ctx.clone(), req_table, 0).await,
+            Ok(()) => Self::dispatch(ctx.clone(), req_table, stream, 0).await,
             Err(e) => Err(e),
         };
         // ws 路由放行 (dispatch 回 101): 交给 axum 升级, 后续会话走 ws_session
@@ -819,25 +1054,40 @@ impl HttpModule {
                 return Self::upgrade(ws.clone(), up, ctx.lua.clone(), req);
             }
         }
+        // 代理路由的协议升级 (如后端的 WebSocket): 上游握手已成功 (响应表 status = 101, body = 隧道句柄),
+        // 回 101 + 上游的握手响应头, 并把两侧升级后的连接接成字节隧道
+        if ctx.proxy.is_some() {
+            if let Ok(t) = &result {
+                if t.get::<Option<u16>>("status").unwrap_or(None) == Some(101) {
+                    return Self::tunnel(&ctx.lua, &mut parts, t);
+                }
+            }
+        }
         match result {
             Ok(t) => {
                 let resp = (|| -> LuaResult<Response<Body>> {
                     let status: Option<u16> = t.get("status")?;
-                    let headers: Option<LuaTable> = t.get("headers")?;
-                    let body: Option<LuaString> = t.get("body")?;
-                    let mut builder = Response::builder().status(status.unwrap_or(200));
-                    if let Some(h) = &headers {
-                        for pair in h.pairs::<String, String>() {
-                            let (k, v) = pair?;
-                            builder = builder.header(k, v);
+                    let body: LuaValue = t.get("body")?;
+                    let builder = Self::apply_headers(
+                        Response::builder().status(status.unwrap_or(200)),
+                        &Self::response_headers(&t)?,
+                    )?;
+                    let body = match body {
+                        // 流式体 (r:proxy 带回的上游响应): 不落内存, 边收边发
+                        LuaValue::UserData(ud) if ud.is::<StreamBody>() => {
+                            ud.take::<StreamBody>()?.0
                         }
-                    }
-                    let body_bytes = body
-                        .as_ref()
-                        .map(|b| b.as_bytes().to_vec())
-                        .unwrap_or_default();
+                        LuaValue::Nil => Body::empty(),
+                        LuaValue::String(s) => Body::from(s.as_bytes().to_vec()),
+                        other => {
+                            return Err(LuaError::RuntimeError(format!(
+                                "response body must be a string, got {}",
+                                other.type_name()
+                            )));
+                        }
+                    };
                     builder
-                        .body(Body::from(body_bytes))
+                        .body(body)
                         .map_err(|e| LuaError::RuntimeError(format!("invalid response: {e}")))
                 })();
                 resp.unwrap_or_else(|_| Self::response(500, &[], b"invalid response table"))
@@ -850,6 +1100,119 @@ impl HttpModule {
         }
     }
 
+    /// 响应表的 headers -> (名字, 值列表): 值为字符串 (发一个头) 或字符串数组 (逐个元素各发一行, 同名多头)
+    fn response_headers(t: &LuaTable) -> LuaResult<Vec<(String, Vec<LuaString>)>> {
+        let Some(h) = t.get::<Option<LuaTable>>("headers")? else {
+            return Ok(vec![]);
+        };
+        let mut out = Vec::with_capacity(h.raw_len());
+        for pair in h.pairs::<String, LuaValue>() {
+            let (k, v) = pair?;
+            let values = match v {
+                LuaValue::String(s) => vec![s],
+                LuaValue::Table(t) => t.sequence_values::<LuaString>().collect::<LuaResult<_>>()?,
+                other => {
+                    return Err(LuaError::RuntimeError(format!(
+                        "response header {k} must be a string or an array of strings, got {}",
+                        other.type_name()
+                    )));
+                }
+            };
+            out.push((k, values));
+        }
+        Ok(out)
+    }
+
+    /// 把响应表解析出的头写进响应 builder (逐值校验: 非法头名/头值 -> Err, 最终落 500)
+    fn apply_headers(
+        mut builder: axum::http::response::Builder,
+        headers: &[(String, Vec<LuaString>)],
+    ) -> LuaResult<axum::http::response::Builder> {
+        for (k, values) in headers {
+            for v in values {
+                let v = HeaderValue::from_bytes(v.as_bytes().as_ref()).map_err(|e| {
+                    LuaError::RuntimeError(format!("invalid response header {k}: {e}"))
+                })?;
+                builder = builder.header(k.as_str(), v);
+            }
+        }
+        Ok(builder)
+    }
+
+    /// 静态路由的链尾: 请求路径剥掉 prefix 后的 rest (params.rest, 已 percent-decode) 在目录里找文件。
+    /// GET/HEAD 之外 405; rest 为空 (或以 / 结尾) 回目录的 index.html; 缺文件/穿越 (..、\、:) 一律 404;
+    /// 整个文件读进内存 (静态文件体量小; 大文件场景应交给专门的静态服务或整站代理)
+    async fn static_response(lua: &Lua, dir: &str, req: &LuaTable) -> LuaResult<LuaTable> {
+        let method: String = req.get("method")?;
+        if method != "GET" && method != "HEAD" {
+            return Ok(bad_request_text(lua, 405, "method not allowed")?);
+        }
+        let params: LuaTable = req.get("params")?;
+        let rest: Option<String> = params.get("rest")?;
+        let mut rel = match rest {
+            Some(r) if !r.is_empty() => r,
+            _ => "index.html".to_string(),
+        };
+        if rel.ends_with('/') {
+            rel.push_str("index.html");
+        }
+        // 穿越防护: rest 是客户端可控的解码结果, 绝不能逃出目录 (join 对 .. / 盘符 / 反斜杠都会改写基址)
+        if rel.contains('\\') || rel.contains(':') || rel.split('/').any(|seg| seg == "..") {
+            return Ok(bad_request_text(lua, 404, "not found")?);
+        }
+        let bytes = match tokio::fs::read(std::path::Path::new(dir).join(&rel)).await {
+            Ok(b) => b,
+            Err(_) => return Ok(bad_request_text(lua, 404, "not found")?),
+        };
+        let ext = std::path::Path::new(&rel)
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("");
+        let t = lua.create_table()?;
+        t.raw_set("status", 200)?;
+        let headers = lua.create_table()?;
+        headers.raw_set("content-type", content_type(ext))?;
+        t.raw_set("headers", headers)?;
+        let body = if method == "HEAD" {
+            lua.create_string(b"")?
+        } else {
+            lua.create_string(&bytes)?
+        };
+        t.raw_set("body", body)?;
+        Ok(t)
+    }
+
+    /// 回 101 并启动字节隧道: 上游连接来自响应表的 body (UpgradeTunnel),
+    /// 客户端连接由 hyper 在 101 响应写出后升级 (OnUpgrade), 之后两个方向原样对拷
+    fn tunnel(lua: &Lua, parts: &mut Parts, t: &LuaTable) -> Response<Body> {
+        let setup = (|| -> LuaResult<_> {
+            let body: LuaAnyUserData = t.get("body")?;
+            let upstream = body.take::<UpgradeTunnel>()?.0;
+            let builder =
+                Self::apply_headers(Response::builder().status(101), &Self::response_headers(t)?)?;
+            let on_upgrade = parts.extensions.remove::<OnUpgrade>().ok_or_else(|| {
+                LuaError::RuntimeError("proxy upgrade: client connection is not upgradable".into())
+            })?;
+            Ok((builder, upstream, on_upgrade))
+        })();
+        let (builder, mut upstream, on_upgrade) = match setup {
+            Ok(v) => v,
+            Err(e) => return Self::response(500, &[], e.to_string().as_bytes()),
+        };
+        let join = tokio::spawn(async move {
+            // 任一侧关闭或出错即结束隧道, 对端随之断开;
+            // 客户端侧的 hyper Upgraded 只实现 hyper 自己的 rt Read/Write, 经 TokioIo 转成 tokio AsyncRead/AsyncWrite
+            if let Ok(client) = on_upgrade.await {
+                let mut client = hyper_util::rt::TokioIo::new(client);
+                let _ = tokio::io::copy_bidirectional(&mut client, &mut upstream).await;
+            }
+        });
+        RuntimeState::get(lua).track_auto(join.abort_handle());
+        builder
+            .body(Body::empty())
+            .unwrap_or_else(|_| Self::response(500, &[], b"invalid response table"))
+    }
+
     /// 洋葱模型: 第 idx 个中间件拿到 next (执行第 idx+1 层, 链尾是 handler);
     /// 每层返回值归一化为响应表, 中间件从 next 拿到的和自己要返回的形式一致。
     /// 链尾先做路由 schema 校验: 失败直接返回 400 响应表 (不经 normalize, handler 不执行)。
@@ -857,14 +1220,17 @@ impl HttpModule {
     fn dispatch(
         ctx: Arc<RouteCtx>,
         req_table: LuaTable,
+        body: Option<BodySlot>,
         idx: usize,
     ) -> Pin<Box<dyn Future<Output = LuaResult<LuaTable>> + Send>> {
         Box::pin(async move {
             let value = match ctx.middlewares.get(idx) {
                 Some(mw) => {
                     let next = ctx.lua.create_async_function({
-                        let (ctx, req_table) = (ctx.clone(), req_table.clone());
-                        move |_lua, _: ()| Self::dispatch(ctx.clone(), req_table.clone(), idx + 1)
+                        let (ctx, req_table, body) = (ctx.clone(), req_table.clone(), body.clone());
+                        move |_lua, _: ()| {
+                            Self::dispatch(ctx.clone(), req_table.clone(), body.clone(), idx + 1)
+                        }
                     })?;
                     mw.call_async::<LuaValue>((req_table, next)).await?
                 }
@@ -882,7 +1248,35 @@ impl HttpModule {
                         t.set("status", 101)?;
                         return Ok(t);
                     }
-                    ctx.handler.call_async::<LuaValue>((req_table,)).await?
+                    // 静态路由没有 Lua handler: 链尾直接读文件回响应表 (中间件/鉴权照常生效)
+                    if let Some(dir) = &ctx.static_dir {
+                        return Ok(Self::static_response(&ctx.lua, dir, &req_table).await?);
+                    }
+                    #[cfg(not(feature = "http-client"))]
+                    let value = ctx
+                        .handler
+                        .as_ref()
+                        .expect("lua route has a handler")
+                        .call_async::<LuaValue>((req_table.clone(),))
+                        .await?;
+                    #[cfg(feature = "http-client")]
+                    let value = match &ctx.proxy {
+                        // 代理路由的链尾: 取走原始请求体流式转发, 上游响应以流句柄的响应表返回 (normalize 原样透传)
+                        Some(target) => {
+                            let body = body.and_then(|s| s.lock().unwrap().take());
+                            LuaValue::Table(
+                                super::proxy::forward(&ctx.lua, target, &req_table, body).await?,
+                            )
+                        }
+                        None => {
+                            ctx.handler
+                                .as_ref()
+                                .expect("lua route has a handler")
+                                .call_async::<LuaValue>((req_table.clone(),))
+                                .await?
+                        }
+                    };
+                    value
                 }
             };
             Self::normalize(&ctx.lua, value)
@@ -1093,6 +1487,41 @@ fn parse_query(lua: &Lua, s: &str) -> LuaResult<LuaTable> {
     Ok(t)
 }
 
+/// 静态路由的小响应表 (405/404): 纯文本体
+fn bad_request_text(lua: &Lua, status: u16, body: &str) -> LuaResult<LuaTable> {
+    let t = lua.create_table()?;
+    t.raw_set("status", status)?;
+    t.raw_set("body", body)?;
+    Ok(t)
+}
+
+/// 静态文件的 content-type (按扩展名; 不认识的回 octet-stream)
+fn content_type(ext: &str) -> &'static str {
+    match ext {
+        "html" | "htm" => "text/html; charset=utf-8",
+        "js" | "mjs" => "text/javascript; charset=utf-8",
+        "css" => "text/css; charset=utf-8",
+        "json" => "application/json",
+        "txt" | "lua" | "log" => "text/plain; charset=utf-8",
+        "xml" => "application/xml",
+        "svg" => "image/svg+xml",
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "ico" => "image/x-icon",
+        "pdf" => "application/pdf",
+        "wasm" => "application/wasm",
+        "mp4" => "video/mp4",
+        "webm" => "video/webm",
+        "woff" => "font/woff",
+        "woff2" => "font/woff2",
+        "ttf" => "font/ttf",
+        "otf" => "font/otf",
+        _ => "application/octet-stream",
+    }
+}
+
 /// 注册服务端 API 到模块表
 pub(crate) fn register(lua: &'static Lua, module: &LuaTable) -> anyhow::Result<()> {
     lua.register_userdata_type::<WsConn>(|_| {})?;
@@ -1124,7 +1553,7 @@ pub(crate) fn register(lua: &'static Lua, module: &LuaTable) -> anyhow::Result<(
                 let h = lua.create_table()?;
                 h.raw_set("content-type", "application/json")?;
                 if let Some(headers) = headers {
-                    for pair in headers.pairs::<String, String>() {
+                    for pair in headers.pairs::<String, LuaValue>() {
                         let (k, v) = pair?;
                         h.raw_set(k, v)?;
                     }
@@ -2297,5 +2726,488 @@ mod test {
         // "failed" 之后紧跟系统原因; io::Error 的 OS 错误文本三平台都以 "(os error N)" 结尾
         assert!(err.contains(" failed: "), "{err}");
         assert!(err.contains("os error"), "{err}");
+    }
+
+    /// r:proxy 全链路: 方法 / query / 请求体 / 请求头透传 (前缀剥掉, host 改写, 逐跳头去掉, 中间件改写生效),
+    /// 上游状态码 / 同名多值响应头 / 响应体回传, 3xx 不跟随; 代理路由上 req.body 为 nil; 上游连不上回 502;
+    /// 路由表 proxy 字段 (r:mount 文件形态) 与 r:proxy 等价; 响应表 headers 支持字符串数组
+    #[cfg(feature = "http-client")]
+    #[tokio::test]
+    async fn proxy_relays_request_and_response() {
+        let dir = temp_dir().await;
+        tokio::fs::write(
+            dir.join("p.lua"),
+            "return { path = '/m', proxy = 'http://127.0.0.1:1' }",
+        )
+        .await
+        .unwrap();
+        let lua = testing::lua_with::<HttpModule>();
+        lua.globals().set("dir_global", lua_path(&dir)).unwrap();
+        lua.load(
+            r#"
+        local http = require('http')
+        local up = http.router()
+        up:all('/{*rest}', function(req)
+            if req.path == '/redir' then return { status = 302, headers = { location = '/final' } } end
+            local h = req.headers
+            return {
+                status = 201,
+                headers = { ['content-type'] = 'text/plain', ['set-cookie'] = { 'a=1', 'b=2' } },
+                body = table.concat({ req.method, req.path, req.body, h.host, h['x-token'], tostring(h['proxy-authorization']) }, '|'),
+            }
+        end)
+        upstream_global = 'http://' .. http.serve('127.0.0.1:0', up):addr()
+        local r = http.router()
+        r:use(function(req, next) -- 中间件照常包裹代理路由: 请求体不读入内存, 改写 req.headers 即改转发给上游的头
+            if req.path:sub(1, 5) == '/api/' then seen_body_global = req.body end
+            req.headers['x-token'] = 'svc'
+            return next(req)
+        end)
+        r:proxy('/api', upstream_global)
+        assert(r:mount(dir_global) == 1) -- 挂载目录里的一个文件 = 一条代理路由
+        r:get('/cookies', function() return http.json({ ok = true }, 200, { ['set-cookie'] = { 'a=1', 'b=2' } }) end)
+        addr_global = http.serve('127.0.0.1:0', r):addr()
+        "#,
+        )
+        .exec_async()
+        .await
+        .unwrap();
+        let base = format!(
+            "http://{}",
+            lua.globals().get::<String>("addr_global").unwrap()
+        );
+        let upstream = lua.globals().get::<String>("upstream_global").unwrap();
+        let host = upstream.trim_start_matches("http://");
+        let res = CLIENT
+            .post(format!("{base}/api/echo?x=1"))
+            .header("x-token", "user")
+            .header("proxy-authorization", "Basic zzz")
+            .body(r#"{"a":1}"#)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(res.status().as_u16(), 201);
+        assert_eq!(res.headers().get("content-type").unwrap(), "text/plain");
+        let cookies: Vec<String> = res
+            .headers()
+            .get_all("set-cookie")
+            .iter()
+            .map(|v| v.to_str().unwrap().to_string())
+            .collect();
+        assert_eq!(cookies, ["a=1", "b=2"]);
+        assert_eq!(
+            res.text().await.unwrap(),
+            format!(r#"POST|/echo?x=1|{{"a":1}}|{host}|svc|nil"#)
+        );
+        // 非 GET/POST 方法照常转发
+        let res = CLIENT
+            .request(reqwest::Method::OPTIONS, format!("{base}/api/o"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(res.status().as_u16(), 201);
+        assert_eq!(
+            res.text().await.unwrap(),
+            format!("OPTIONS|/o||{host}|svc|nil")
+        );
+        // 上游 3xx 原样回传: 测试客户端跟随到代理自己的 /final (未注册 -> 404); 若是代理自己跟随了, 会拿到上游的 201
+        let res = CLIENT
+            .get(format!("{base}/api/redir"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(res.status().as_u16(), 404);
+        // 普通 Lua 路由: 响应表 headers 值为字符串数组 -> 同名多头 (http.json 的 headers 同样支持)
+        let res = CLIENT.get(format!("{base}/cookies")).send().await.unwrap();
+        let cookies: Vec<String> = res
+            .headers()
+            .get_all("set-cookie")
+            .iter()
+            .map(|v| v.to_str().unwrap().to_string())
+            .collect();
+        assert_eq!(cookies, ["a=1", "b=2"]);
+        assert_eq!(res.text().await.unwrap(), r#"{"ok":true}"#);
+        // 挂载文件登记的代理路由, 上游连不上 -> 502
+        let res = CLIENT.get(format!("{base}/m/x")).send().await.unwrap();
+        assert_eq!(res.status().as_u16(), 502);
+        let body = res.text().await.unwrap();
+        assert!(body.starts_with("upstream request failed: "), "{body}");
+        // 代理路由上请求体不读入内存: 中间件看到的 req.body 为 nil
+        assert!(matches!(
+            lua.globals().get::<LuaValue>("seen_body_global").unwrap(),
+            LuaValue::Nil
+        ));
+        RuntimeState::get(&lua).shutdown().await;
+        tokio::fs::remove_dir_all(&dir).await.unwrap();
+    }
+
+    /// 代理两侧都不缓冲、没有 10 MiB 上限: 12 MiB 的上游响应体原样回传 (content-length 保留),
+    /// 11 MiB 的二进制请求体流式送到上游 (Lua 路由的 10 MiB / 413 与 http.request 的 10 MiB 响应上限都不适用)
+    #[cfg(feature = "http-client")]
+    #[tokio::test]
+    async fn proxy_streams_bodies_without_size_limit() {
+        use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+        // 极简上游 (裸 TCP, 不受 Lua 路由 10 MiB 请求体上限影响): 读完一个带 content-length 的请求后回 204
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let raw_upstream = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            let (s, _) = listener.accept().await.unwrap();
+            let (rd, mut wr) = s.into_split();
+            let mut rd = BufReader::new(rd);
+            let (mut line, mut len) = (String::new(), 0usize);
+            loop {
+                line.clear();
+                rd.read_line(&mut line).await.unwrap();
+                if line == "\r\n" || line.is_empty() {
+                    break;
+                }
+                if let Some(v) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                    len = v.trim().parse().unwrap();
+                }
+            }
+            let (mut left, mut buf) = (len, [0u8; 65536]);
+            while left > 0 {
+                let n = rd.read(&mut buf).await.unwrap();
+                assert!(n > 0);
+                left -= n;
+            }
+            wr.write_all(b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\n\r\n")
+                .await
+                .unwrap();
+        });
+        let lua = testing::lua_with::<HttpModule>();
+        lua.globals()
+            .set("raw_upstream_global", raw_upstream)
+            .unwrap();
+        lua.load(
+            r#"
+        local http = require('http')
+        local up = http.router()
+        up:all('/big', function() return string.rep('x', 12 * 1024 * 1024) end)
+        local big = 'http://' .. http.serve('127.0.0.1:0', up):addr()
+        local r = http.router()
+        r:proxy('/res', big)
+        r:proxy('/req', raw_upstream_global)
+        addr_global = http.serve('127.0.0.1:0', r):addr()
+        local root = http.router() -- 前缀 "": 整站转发
+        root:proxy('', big)
+        root_global = http.serve('127.0.0.1:0', root):addr()
+        "#,
+        )
+        .exec_async()
+        .await
+        .unwrap();
+        let base = format!(
+            "http://{}",
+            lua.globals().get::<String>("addr_global").unwrap()
+        );
+        let res = CLIENT.get(format!("{base}/res/big")).send().await.unwrap();
+        assert_eq!(res.status().as_u16(), 200);
+        assert_eq!(res.headers().get("content-length").unwrap(), "12582912");
+        assert_eq!(res.bytes().await.unwrap().len(), 12 * 1024 * 1024);
+        let res = CLIENT
+            .post(format!("{base}/req/bin"))
+            .body(vec![0xff; 11 << 20])
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(res.status().as_u16(), 204);
+        let root = format!(
+            "http://{}",
+            lua.globals().get::<String>("root_global").unwrap()
+        );
+        let res = CLIENT.get(format!("{root}/big")).send().await.unwrap();
+        assert_eq!(res.bytes().await.unwrap().len(), 12 * 1024 * 1024);
+        RuntimeState::get(&lua).shutdown().await;
+    }
+
+    /// r:proxy / 路由表 proxy 字段的登记期校验: 前缀形状、上游地址、路由冲突、与 method/handler/schema 互斥
+    #[cfg(feature = "http-client")]
+    #[tokio::test]
+    async fn proxy_registration_errors() {
+        let lua = testing::lua_with::<HttpModule>();
+        lua.load(
+            r#"
+        local http = require('http')
+        local r = http.router()
+        r:proxy('/api', 'http://127.0.0.1:1')
+        local function bad(fn, msg)
+            local ok, err = pcall(fn)
+            assert(not ok and tostring(err):find(msg, 1, true), err)
+        end
+        bad(function() r:proxy('/api', 'http://127.0.0.1:2') end, 'route already registered: proxy /api/{*rest}')
+        bad(function() r:proxy('api', 'http://x') end, 'proxy prefix must be')
+        bad(function() r:proxy('/api/', 'http://x') end, 'proxy prefix must be')
+        bad(function() r:proxy('/a/{id}', 'http://x') end, 'proxy prefix must be')
+        bad(function() r:proxy('/a', 'not a url') end, 'proxy upstream is not a valid url')
+        bad(function() r:proxy('/a', 'ftp://x') end, 'proxy upstream must use http or https')
+        bad(function() r:proxy('/a', 'http://x/?a=1') end, 'proxy upstream must not contain a query or fragment')
+        bad(function() r:proxy('/a', 'http://x/#f') end, 'proxy upstream must not contain a query or fragment')
+        bad(function() r:add({ path = '/b', proxy = 'http://x', method = 'get' }) end, "route table with 'proxy' takes only")
+        bad(function() r:add({ path = '/b', proxy = 'http://x', handler = function() end }) end, "route table with 'proxy' takes only")
+        bad(function() r:add({ path = '/b', proxy = 'http://x', query = {} }) end, "route table with 'proxy' takes only")
+        bad(function() r:add({ proxy = 'http://x' }) end, "route table with 'proxy' must have a 'path'")
+        bad(function() r:add({ path = '/b', proxy = 42 }) end, "route table 'proxy' must be an upstream url string")
+        r:proxy('/c', 'HTTP://127.0.0.1:1/') -- 上游大小写与末尾 / 归一化后登记成功
+        "#,
+        )
+        .exec_async()
+        .await
+        .unwrap();
+    }
+
+    /// 后端的 WebSocket 经代理透传: 客户端连代理的 /api/ws, 握手头与之后的帧走字节隧道到上游的 r:ws
+    /// (文本/二进制回声, close 的 code/reason 两端一致); 上游没有的路径 -> 握手被上游 404 拒绝并原样回传
+    #[cfg(all(feature = "http-client", feature = "ws"))]
+    #[tokio::test]
+    async fn proxy_passes_through_websocket_upgrade() {
+        use crate::module::LuaModule as _;
+        let lua = testing::lua_with::<HttpModule>();
+        crate::module::ws::ws::WsModule::registry(lua).unwrap();
+        lua.load(
+            r#"
+        local http, ws = require('http'), require('ws')
+        local up = http.router()
+        up:ws('/ws', {
+            on_message = function(w, data, binary) w:send('echo ' .. data, binary) end,
+            on_close = function(w, code, reason) srv_global = tostring(code) .. ' ' .. tostring(reason) end,
+        })
+        local upstream = 'http://' .. http.serve('127.0.0.1:0', up):addr()
+        local r = http.router()
+        r:proxy('/api', upstream)
+        addr_global = http.serve('127.0.0.1:0', r):addr()
+        ws.connect('ws://' .. addr_global .. '/api/ws', {
+            on_message = function(c, data, binary)
+                got_global, got_bin_global = data, binary
+                if data == 'echo hi' then c:send('two', true) else c:close(1000, 'bye') end
+            end,
+            on_close = function(c, code, reason) cli_global = tostring(code) .. ' ' .. tostring(reason) end,
+        }):send('hi')
+        "#,
+        )
+        .exec_async()
+        .await
+        .unwrap();
+        // 轮询等两端 on_close 回调落全局 (同 ws_route_echo)
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        let (mut got, mut got_bin, mut close_s, mut cli_s) =
+            (String::new(), false, String::new(), String::new());
+        let gstr = |k: &str| -> String {
+            lua.globals()
+                .get::<Option<String>>(k)
+                .unwrap()
+                .unwrap_or_default()
+        };
+        while tokio::time::Instant::now() < deadline {
+            got = gstr("got_global");
+            got_bin = lua
+                .globals()
+                .get::<Option<bool>>("got_bin_global")
+                .unwrap()
+                .unwrap_or(false);
+            close_s = gstr("srv_global");
+            cli_s = gstr("cli_global");
+            if !close_s.is_empty() && !cli_s.is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        // 文本回声后发二进制, 上游按 binary=true 原样回; 本端 close(1000, 'bye') 两端 on_close 拿到同一组 code/reason
+        assert_eq!(got, "echo two");
+        assert!(got_bin);
+        assert_eq!(close_s, "1000 bye");
+        assert_eq!(cli_s, "1000 bye");
+        // 上游没有的路径: 握手请求被上游 404 拒绝, 按普通响应原样回传
+        let addr = lua.globals().get::<String>("addr_global").unwrap();
+        let key = "dGhlIHNhbXBsZSBub25jZQ==";
+        let head = raw_http(
+            &addr,
+            &format!(
+                "GET /api/nope HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n"
+            ),
+        )
+        .await;
+        assert!(head.starts_with("HTTP/1.1 404"), "{head}");
+        RuntimeState::get(&lua).shutdown().await;
+    }
+
+    /// 只开 http-server: r:proxy 报错指明缺的 feature (不是 nil 方法)
+    #[cfg(not(feature = "http-client"))]
+    #[tokio::test]
+    async fn proxy_needs_http_client_feature() {
+        let lua = testing::lua_with::<HttpModule>();
+        lua.load(
+            r#"
+        local http = require('http')
+        local ok, err = pcall(function() http.router():proxy('/a', 'http://x') end)
+        assert(not ok and tostring(err):find('needs the http-client feature', 1, true), err)
+        "#,
+        )
+        .exec_async()
+        .await
+        .unwrap();
+    }
+
+    /// r:add({ path, static }) / r:mount 文件形态: 静态目录路由 — 文件 + content-type、空 rest 回 index.html、
+    /// 缺文件 404、非 GET/HEAD 405、中间件照常包裹、登记期校验 (目录不存在 / 与 handler 等互斥)、穿越防护
+    #[cfg(feature = "http-client")]
+    #[tokio::test]
+    async fn static_route_serves_files() {
+        let dir = temp_dir().await;
+        tokio::fs::write(dir.join("index.html"), "<h1>static root</h1>")
+            .await
+            .unwrap();
+        tokio::fs::create_dir_all(dir.join("assets")).await.unwrap();
+        tokio::fs::write(dir.join("assets/app.js"), "console.log(1)")
+            .await
+            .unwrap();
+        tokio::fs::create_dir_all(dir.join("sub")).await.unwrap();
+        tokio::fs::write(dir.join("sub/page.html"), "<p>page</p>")
+            .await
+            .unwrap();
+        // mount 文件形态: 整站静态 (prefix "")
+        tokio::fs::write(
+            dir.join("root.lua"),
+            format!("return {{ path = '', static = '{}' }}", lua_path(&dir)),
+        )
+        .await
+        .unwrap();
+        let lua = testing::lua_with::<HttpModule>();
+        lua.globals().set("dir_global", lua_path(&dir)).unwrap();
+        lua.load(
+            r#"
+        local http = require('http')
+        local r = http.router()
+        r:use(function(req, next) -- 中间件照常包裹静态路由
+            mw_hit_global = true
+            return next(req)
+        end)
+        assert(r:mount(dir_global .. '/root.lua') == 2) -- mount 单文件 = 一条静态路由 (登记 /{*rest} + / 两个形状)
+        r:add({ path = '/st', static = dir_global }) -- 内联登记等价
+        local function bad(fn, msg)
+            local ok, err = pcall(fn)
+            assert(not ok and tostring(err):find(msg, 1, true), err)
+        end
+        bad(function() r:add({ path = '/x', static = dir_global .. '/no-such' }) end, 'static dir is not a directory')
+        bad(function() r:add({ path = '/x', static = dir_global, handler = function() end }) end, "route table with 'static' takes only")
+        bad(function() r:add({ path = '/x', static = dir_global, proxy = 'http://y' }) end, "route table with 'static' takes only")
+        bad(function() r:add({ path = '/x', static = 42 }) end, "route table 'static' must be a directory path string")
+        bad(function() r:add({ static = dir_global }) end, "route table with 'static' must have a 'path'")
+        bad(function() r:get('/st', function() end) end, 'route already registered') -- 裸前缀路由占位
+        addr_global = http.serve('127.0.0.1:0', r):addr()
+        "#,
+        )
+        .exec_async()
+        .await
+        .unwrap();
+        let base = format!(
+            "http://{}",
+            lua.globals().get::<String>("addr_global").unwrap()
+        );
+        // 文件 + content-type
+        let res = CLIENT
+            .get(format!("{base}/st/assets/app.js"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(res.status().as_u16(), 200);
+        assert_eq!(
+            res.headers().get("content-type").unwrap(),
+            "text/javascript; charset=utf-8"
+        );
+        assert_eq!(res.text().await.unwrap(), "console.log(1)");
+        // 空 rest (裸前缀路由) -> index.html; 子目录文件
+        let res = CLIENT.get(format!("{base}/st")).send().await.unwrap();
+        assert_eq!(res.status().as_u16(), 200);
+        assert_eq!(res.text().await.unwrap(), "<h1>static root</h1>");
+        let res = CLIENT
+            .get(format!("{base}/st/sub/page.html"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(res.text().await.unwrap(), "<p>page</p>");
+        // 整站静态路由 (prefix ""): 本地具体路由优先, 其余进静态; "/" 回 index.html
+        let res = CLIENT
+            .get(format!("{base}/assets/app.js"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(res.text().await.unwrap(), "console.log(1)");
+        let res = CLIENT.get(format!("{base}/")).send().await.unwrap();
+        assert_eq!(res.text().await.unwrap(), "<h1>static root</h1>");
+        // 缺文件 404
+        let res = CLIENT
+            .get(format!("{base}/st/missing.txt"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(res.status().as_u16(), 404);
+        // 非 GET/HEAD 405
+        let res = CLIENT
+            .post(format!("{base}/st/assets/app.js"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(res.status().as_u16(), 405);
+        // HEAD 200 + 空体
+        let res = CLIENT
+            .head(format!("{base}/st/assets/app.js"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(res.status().as_u16(), 200);
+        assert_eq!(res.bytes().await.unwrap().len(), 0);
+        // 中间件确实包裹了静态路由
+        assert!(lua.globals().get::<bool>("mw_hit_global").unwrap());
+        // 穿越防护 (rest 是解码后的客户端输入): .. / 反斜杠 / 盘符 一律 404
+        #[cfg(feature = "ws")]
+        {
+            let addr = lua.globals().get::<String>("addr_global").unwrap();
+            for target in [
+                "/st/%2e%2e/Cargo.toml",
+                "/st/..%2FCargo.toml",
+                "/st/C:%5Cboot.ini",
+                "/st/assets%2F..%2F..%2FCargo.toml",
+            ] {
+                let head = raw_http(
+                    &addr,
+                    &format!("GET {target} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n"),
+                )
+                .await;
+                assert!(head.starts_with("HTTP/1.1 404"), "{target}: {head}");
+            }
+        }
+        RuntimeState::get(&lua).shutdown().await;
+        tokio::fs::remove_dir_all(&dir).await.unwrap();
+    }
+
+    /// 静态路由的登记期校验 (不依赖 http-client: 静态路由本身只用 http-server)
+    #[tokio::test]
+    async fn static_route_rejects_bad_registration() {
+        let dir = temp_dir().await;
+        tokio::fs::write(dir.join("index.html"), "x").await.unwrap();
+        let lua = testing::lua_with::<HttpModule>();
+        lua.globals().set("dir_global", lua_path(&dir)).unwrap();
+        lua.load(
+            r#"
+        local http = require('http')
+        local r = http.router()
+        r:add({ path = '/st', static = dir_global })
+        local function bad(fn, msg)
+            local ok, err = pcall(fn)
+            assert(not ok and tostring(err):find(msg, 1, true), err)
+        end
+        bad(function() r:add({ path = '/x', static = dir_global .. '/no-such' }) end, 'static dir is not a directory')
+        bad(function() r:add({ path = '/x', static = dir_global, handler = function() end }) end, "route table with 'static' takes only")
+        bad(function() r:add({ path = '/x', static = dir_global, proxy = 'http://y' }) end, "route table with 'static' takes only")
+        bad(function() r:add({ path = '/x', static = 42 }) end, "route table 'static' must be a directory path string")
+        bad(function() r:add({ static = dir_global }) end, "route table with 'static' must have a 'path'")
+        bad(function() r:get('/st', function() end) end, 'route already registered') -- 裸前缀路由占位
+        "#,
+        )
+        .exec_async()
+        .await
+        .unwrap();
+        tokio::fs::remove_dir_all(&dir).await.unwrap();
     }
 }

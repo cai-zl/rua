@@ -13,6 +13,8 @@ impl LuaModule for HttpModule {
         super::client::register(lua, &module)?;
         #[cfg(feature = "http-server")]
         super::server::register(lua, &module)?;
+        #[cfg(all(feature = "http-client", feature = "http-server"))]
+        super::proxy::register(lua, &module)?;
         lua.register_module(Self::NAME, module)?;
         Ok(())
     }

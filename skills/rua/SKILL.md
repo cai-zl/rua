@@ -245,6 +245,24 @@ r:get("/search", function(req) return http.json(req.query) end, {  -- 3rd arg = 
 r:add({ method = "put", path = "/x", handler = fn })       -- register one route table (same fields as inline + params/query/body)
 r:mount("handlers")                                        -- mount a dir recursively: each .lua file returns the route table above
                                                            -- (r:mount("h/x.lua") single file; `_`/`.`-prefixed entries skipped); mixes with inline
+r:proxy("/api", "http://127.0.0.1:9000")        -- reverse proxy: ALL methods on /api/{*rest} stream to upstream/<rest>
+                                                -- (prefix "" = whole site; raw path + query kept, prefix stripped)
+r:add({ path = "/api", proxy = "http://127.0.0.1:9000" })   -- route-table form of r:proxy (works in r:mount files)
+-- proxy needs http-client as well; request headers (minus host / hop-by-hop), request body, upstream status,
+-- multi-value headers and body all pass through streamed (no 10 MB limits); 3xx is NOT followed;
+-- 10 s connect timeout only (no total timeout); upstream failure -> 502 "upstream request failed: .."
+-- WebSocket / protocol upgrades pass through: the browser connects to ws://<proxy>/api/ws, handshake headers and
+-- the backend's 101 headers are relayed as-is, then both sides are a byte tunnel; a rejected handshake (401/404)
+-- comes back as that response; the proxy talks HTTP/1.1 to the upstream
+-- middlewares wrap proxy routes: req.body is nil there; rewriting req.headers / req.path changes what the upstream
+-- gets; next(req) returns { status, headers, body } whose body is an OPAQUE stream handle (pass it through)
+-- response tables: a header value may be a string or an array of strings (one line each, e.g. several set-cookie)
+-- serve(addr, r, { html = "dist" }) + r:proxy("/api", ..) = frontend + API (+ ws) on one port: routes win over
+-- static files, so /api/* always reaches the backend; a whole-site proxy (prefix "") therefore shadows html
+r:add({ path = "/assets", static = "dist" })    -- route-level static dir (works in r:mount files; prefix "" = site-wide)
+-- static routes: GET/HEAD only (other methods 405), files under the dir map to path/<rest> (content-type by
+-- extension, missing file -> 404, no SPA fallback - that stays a serve-level html feature), the bare prefix
+-- ("/assets", "/" for prefix "") and "/assets/*" serve index.html; middlewares wrap them like proxy routes
 r:use(function(req, next)               -- middleware (onion, registration order); router routes only; mechanism only
     local res = next(req)               -- -> { status, headers, body } (string handler -> 200 text/plain, nil -> 404)
     res.headers = res.headers or {}; res.headers["x-request-id"] = id; return res   -- mutate req/res; return own table to short-circuit
@@ -504,7 +522,9 @@ require("<name>")                        -- once `ext` is registered, auto-loads
   `pattern` is a Lua pattern and string lengths count UTF-8 bytes;
   `r:mount` registers nothing when any file fails (all-or-nothing), skips
   `_`/`.`-prefixed entries, and file names are unrelated to URLs (the path
-  lives in each file's route table).
+  lives in each file's route table). `r:proxy` routes skip the body limit
+  and never fill `req.body`; WebSocket upgrades to a proxied backend are
+  tunnelled (an upstream 101 on a non-upgrade request becomes 502).
 - **tcp/udp**: `tcp.listen` / `udp.bind` bind the address you pass — keep
   127.0.0.1 unless it must be reachable. Reads raise on `timeout_ms` (wrap in
   `pcall`) and `conn:read_line` drops a partial line received before a
