@@ -1,10 +1,12 @@
 -- 内嵌 HTTP 服务端示例: 路由 / 路径参数 / 声明式参数校验 (schema) / 鉴权 / query 解析 / 异步 handler / 文件下载 / 静态托管
 -- 运行: cargo run --features http-server -- lua examples/http/http_server.lua  (监听 http://127.0.0.1:8080, Ctrl-C 退出)
+-- docker: docker run --rm -it -p 8080:8080 -v "$(pwd):/app" -w /app -e RUA_ADDR=0.0.0.0:8080 rua-http-server:latest lua ./examples/http/http_server.lua  (仍须仓库根目录挂载)
 -- 须在仓库根目录运行: html 与 /dl 的路径相对当前工作目录, 其它目录下启动会报 "html is not a directory: ./examples/http"
 local http = require("http")
 local file = require("file")
 local path = require("path")
 local rt = require("rt")
+local env = require("env")
 
 -- 路由按 方法+路径 注册: {id} 单段参数, {*rest} 末段通配; 同一路径形状只能注册一个方法 (重复报 "route already registered")
 -- handler(req): req = { method, path (含原始 query), headers (键一律小写), body (二进制安全字符串),
@@ -104,7 +106,8 @@ r:ws("/ws", {
 
 -- ===== 启动 =====
 -- 端口 0 = 随机可用端口; opts.html: 前端目录, 未命中路由时按文件返回; spa = false 关闭 SPA index.html 回落
-local srv = http.serve("127.0.0.1:8080", r, { html = "./examples/http" })
+-- 容器里监听地址用环境变量 RUA_ADDR 覆盖 (0.0.0.0:8080), docker run 需 -p 8080:8080
+local srv = http.serve(env.get("RUA_ADDR") or "127.0.0.1:8080", r, { html = "./examples/http" })
 print("listening on " .. srv:addr())
 -- 手测:
 --   curl -X POST -H "x-token: secret" -d '{"title":"a"}' http://127.0.0.1:8080/api/todo   -> 201
