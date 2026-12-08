@@ -19,6 +19,7 @@ impl EnvModule {
         }
         // shortcut: std::env::set_var 与并发 getenv 在多线程进程(Linux)下是 UB;
         // 仅限启动早期或确定无并发读取时使用, 更安全的做法是进程启动时注入变量
+        // SAFETY: key/value 已校验合法; 须保证此刻无并发 getenv (启动早期或单线程阶段)
         unsafe { std::env::set_var(&name, &value) };
         Ok(())
     }

@@ -165,14 +165,17 @@ fn main() -> anyhow::Result<()> {
                 Some(name) => ProjectModule::add_dep(&name)?,
             },
             Some(Commands::Run { task, args }) => {
-                project
+                let (ctx, _) = project
                     .as_ref()
-                    .unwrap()
-                    .0
-                    .run_task(task.as_deref(), &args)
-                    .await?
+                    .ok_or_else(|| anyhow::anyhow!("project context not loaded"))?;
+                ctx.run_task(task.as_deref(), &args).await?
             }
-            Some(Commands::Ls) => project.as_ref().unwrap().0.list_tasks().await?,
+            Some(Commands::Ls) => {
+                let (ctx, _) = project
+                    .as_ref()
+                    .ok_or_else(|| anyhow::anyhow!("project context not loaded"))?;
+                ctx.list_tasks().await?
+            }
         }
         Ok(())
     })

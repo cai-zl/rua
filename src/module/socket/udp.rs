@@ -25,7 +25,7 @@ impl SockInner {
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Option<Arc<tokio::net::UdpSocket>>> {
-        self.sock.lock().expect("udp socket mutex poisoned")
+        self.sock.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     fn get(&self) -> anyhow::Result<Arc<tokio::net::UdpSocket>> {

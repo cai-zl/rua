@@ -66,6 +66,11 @@ impl ProjectModule {
             let hook = lua.create_function(move |_, (): ()| {
                 let state = Self::state(lua);
                 let declared = state.lock().unwrap().deps.contains(&name);
+                let declared = state
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .deps
+                    .contains(&name);
                 if !declared {
                     return Err(LuaError::RuntimeError(format!(
                         "module `{name}` is not declared; add project.dep(\"{name}\") to rua.lua"
@@ -214,12 +219,16 @@ impl ProjectModule {
     /// rua.lua 中 project.threads 的最终值; 未调用为 0 (逻辑核数)
     pub(crate) fn threads(lua: &Lua) -> usize {
         Self::state(lua).lock().unwrap().threads
+        Self::state(lua)
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .threads
     }
 
     /// 按定义顺序打印 name + desc
     pub(crate) fn list_tasks(lua: &Lua) {
         let state = Self::state(lua);
-        let state = state.lock().unwrap();
+        let state = state.lock().unwrap_or_else(|e| e.into_inner());
         for task in state.tasks.iter() {
             match &task.desc {
                 Some(desc) => println!("{}  {}", task.name, desc),
@@ -237,7 +246,7 @@ impl ProjectModule {
         let name = name.unwrap_or("default");
         let func = {
             let state = Self::state(lua);
-            let state = state.lock().unwrap();
+            let state = state.lock().unwrap_or_else(|e| e.into_inner());
             let task = state.tasks.iter().find(|t| t.name == name).ok_or_else(|| {
                 let available: Vec<&str> = state.tasks.iter().map(|t| t.name.as_str()).collect();
                 anyhow::anyhow!(
@@ -271,7 +280,7 @@ impl LuaModule for ProjectModule {
                 |lua, (name, func, desc): (String, LuaFunction, Option<String>)| {
                     // 同名任务后定义覆盖, 保留首次定义的位置
                     let state = Self::state(lua);
-                    let mut state = state.lock().unwrap();
+                    let mut state = state.lock().unwrap_or_else(|e| e.into_inner());
                     match state.tasks.iter_mut().find(|t| t.name == name) {
                         Some(t) => *t = Task { name, desc, func },
                         None => state.tasks.push(Task { name, desc, func }),
@@ -294,7 +303,7 @@ impl LuaModule for ProjectModule {
                     )));
                 }
                 let state = Self::state(lua);
-                let mut state = state.lock().unwrap();
+                let mut state = state.lock().unwrap_or_else(|e| e.into_inner());
                 if !state.deps.contains(&name) {
                     state.deps.push(name);
                 }
@@ -305,7 +314,7 @@ impl LuaModule for ProjectModule {
             "threads",
             lua.create_function(|lua, n: usize| {
                 let state = Self::state(lua);
-                state.lock().unwrap().threads = n;
+                state.lock().unwrap_or_else(|e| e.into_inner()).threads = n;
                 Ok(())
             })?,
         )?;

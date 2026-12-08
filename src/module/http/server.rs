@@ -750,7 +750,7 @@ fn msg_len(msg: &Message) -> usize {
 
 impl WsConn {
     fn push(&self, msg: Message) -> LuaResult<()> {
-        let guard = self.tx.lock().unwrap();
+        let guard = self.tx.lock().unwrap_or_else(|e| e.into_inner());
         let tx = guard.as_ref().ok_or_else(ws_closed)?;
         // 会话已断开时队列计数不再被取走, 先按已关闭报错, 避免死后 send 误报 "send queue full"
         if tx.is_closed() {
@@ -964,7 +964,7 @@ impl HttpModule {
             let (join, tx) = (join.clone(), shutdown_tx.clone());
             Box::pin(async move {
                 let _ = tx.send(());
-                let inner = join.lock().unwrap().take();
+                let inner = join.lock().unwrap_or_else(|e| e.into_inner()).take();
                 if let Some(j) = inner {
                     let _ = tokio::time::timeout(GRACEFUL_SHUTDOWN, j).await;
                 }
@@ -1264,6 +1264,8 @@ impl HttpModule {
                         // 代理路由的链尾: 取走原始请求体流式转发, 上游响应以流句柄的响应表返回 (normalize 原样透传)
                         Some(target) => {
                             let body = body.and_then(|s| s.lock().unwrap().take());
+                            let body = body
+                                .and_then(|s| s.lock().unwrap_or_else(|e| e.into_inner()).take());
                             LuaValue::Table(
                                 super::proxy::forward(&ctx.lua, target, &req_table, body).await?,
                             )
@@ -1333,7 +1335,7 @@ impl HttpModule {
         let rs = RuntimeState::get(&lua);
         up.on_upgrade(move |socket| async move {
             let (sender, rx) = mpsc::unbounded_channel();
-            *tx.lock().unwrap() = Some(sender);
+            *tx.lock().unwrap_or_else(|e| e.into_inner()) = Some(sender);
             let join = tokio::spawn(ws_session(
                 socket,
                 WsOutbox {

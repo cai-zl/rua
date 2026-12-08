@@ -34,10 +34,10 @@ pub struct CacheModule {
 }
 
 impl CacheModule {
-    pub fn new(lua: &'static Lua) -> Self {
-        CacheModule {
-            inner: Arc::new(RwLock::new(Backend::Local(lua.create_table().unwrap()))),
-        }
+    pub fn new(lua: &'static Lua) -> LuaResult<Self> {
+        Ok(CacheModule {
+            inner: Arc::new(RwLock::new(Backend::Local(lua.create_table()?))),
+        })
     }
 
     fn now_ms() -> i64 {
@@ -62,7 +62,7 @@ impl LuaModule for CacheModule {
     const NAME: &'static str = "cache";
 
     fn registry(lua: &'static Lua) -> anyhow::Result<()> {
-        let module = Arc::new(CacheModule::new(lua));
+        let module = Arc::new(CacheModule::new(lua)?);
         let api = lua.create_table()?;
         #[cfg(feature = "redis")]
         {

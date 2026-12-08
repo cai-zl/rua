@@ -98,7 +98,7 @@ fn close_frame(code: Option<u16>, reason: Option<String>) -> Message {
 
 impl WsConn {
     fn push(&self, msg: Message) -> LuaResult<()> {
-        let guard = self.tx.lock().unwrap();
+        let guard = self.tx.lock().unwrap_or_else(|e| e.into_inner());
         let tx = guard.as_ref().ok_or_else(ws_closed)?;
         // 会话已断开时队列计数不再被取走, 先按已关闭报错, 避免死后 send 误报 "send queue full"
         if tx.is_closed() {
@@ -175,7 +175,7 @@ impl WsModule {
             .map_err(|e| LuaError::RuntimeError(format!("ws connect {url} failed: {e}")))?;
         let tx = Arc::new(Mutex::new(None));
         let (sender, rx) = mpsc::unbounded_channel();
-        *tx.lock().unwrap() = Some(sender);
+        *tx.lock().unwrap_or_else(|e| e.into_inner()) = Some(sender);
         let queued = Arc::new(AtomicUsize::new(0));
         let (kick_tx, kick_rx) = watch::channel(());
         let ud = lua.create_userdata(WsConn {
