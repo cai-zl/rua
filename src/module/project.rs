@@ -65,7 +65,6 @@ impl ProjectModule {
             // 闭包内用捕获的 &'static Lua (同 mqtt 回调模式): registry 需要 static 生命周期
             let hook = lua.create_function(move |_, (): ()| {
                 let state = Self::state(lua);
-                let declared = state.lock().unwrap().deps.contains(&name);
                 let declared = state
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
@@ -218,7 +217,6 @@ impl ProjectModule {
 
     /// rua.lua 中 project.threads 的最终值; 未调用为 0 (逻辑核数)
     pub(crate) fn threads(lua: &Lua) -> usize {
-        Self::state(lua).lock().unwrap().threads
         Self::state(lua)
             .lock()
             .unwrap_or_else(|e| e.into_inner())

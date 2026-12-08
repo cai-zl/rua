@@ -56,7 +56,6 @@ impl RuntimeState {
     /// 登记脚本结束/进程退出前的资源关闭动作; 返回 id 供 off_shutdown 撤销
     pub fn on_shutdown(&self, f: ShutdownFn) -> u64 {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        self.shutdowns.lock().unwrap().push((id, f));
         self.shutdowns
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -66,7 +65,6 @@ impl RuntimeState {
 
     /// 撤销尚未执行的关闭动作 (如已退出的子进程不再需要 kill); id 不存在 (钩子已被 shutdown 取走) 时无操作
     pub fn off_shutdown(&self, id: u64) {
-        self.shutdowns.lock().unwrap().retain(|(i, _)| *i != id);
         self.shutdowns
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -75,7 +73,6 @@ impl RuntimeState {
 
     #[cfg(test)]
     pub(crate) fn shutdown_hook_count(&self) -> usize {
-        self.shutdowns.lock().unwrap().len()
         self.shutdowns
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -84,7 +81,6 @@ impl RuntimeState {
 
     /// 登记 rt.on_shutdown 的 Lua 清理钩子; shutdown 时按注册倒序执行
     pub fn on_lua_shutdown(&self, f: LuaFunction) {
-        self.lua_shutdowns.lock().unwrap().push(f);
         self.lua_shutdowns
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -97,7 +93,6 @@ impl RuntimeState {
 
     /// 后台失败统一上报: 已设 on_error 钩子则回调脚本, 否则 println 兜底
     pub async fn report_error(&self, source: &str, err: &str) {
-        let handler = self.on_error.lock().unwrap().clone();
         let handler = self
             .on_error
             .lock()
@@ -118,7 +113,6 @@ impl RuntimeState {
 
     /// 优雅停机: 先执行 Lua 清理钩子 (此时 mqtt/mysql 等资源仍可用), 再关闭资源, 最后中止剩余后台任务
     pub async fn shutdown(&self) {
-        let hooks: Vec<LuaFunction> = std::mem::take(&mut *self.lua_shutdowns.lock().unwrap());
         let hooks: Vec<LuaFunction> =
             std::mem::take(&mut *self.lua_shutdowns.lock().unwrap_or_else(|e| e.into_inner()));
         for f in hooks.into_iter().rev() {
@@ -126,13 +120,11 @@ impl RuntimeState {
                 self.report_error("shutdown", &e.to_string()).await;
             }
         }
-        let fns: Vec<(u64, ShutdownFn)> = std::mem::take(&mut *self.shutdowns.lock().unwrap());
         let fns: Vec<(u64, ShutdownFn)> =
             std::mem::take(&mut *self.shutdowns.lock().unwrap_or_else(|e| e.into_inner()));
         for (_, f) in fns {
             f().await;
         }
-        for (_, handle) in self.tasks.lock().unwrap().drain(..) {
         for (_, handle) in self
             .tasks
             .lock()
@@ -182,7 +174,6 @@ mod test {
         let first = state.on_shutdown(Box::new(|| Box::pin(async {})));
         let _second = state.on_shutdown(Box::new(|| Box::pin(async {})));
         state.off_shutdown(first);
-        assert_eq!(state.shutdowns.lock().unwrap().len(), 1);
         assert_eq!(
             state
                 .shutdowns

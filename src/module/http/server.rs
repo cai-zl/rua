@@ -1263,7 +1263,6 @@ impl HttpModule {
                     let value = match &ctx.proxy {
                         // 代理路由的链尾: 取走原始请求体流式转发, 上游响应以流句柄的响应表返回 (normalize 原样透传)
                         Some(target) => {
-                            let body = body.and_then(|s| s.lock().unwrap().take());
                             let body = body
                                 .and_then(|s| s.lock().unwrap_or_else(|e| e.into_inner()).take());
                             LuaValue::Table(
