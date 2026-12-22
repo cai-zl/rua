@@ -42,7 +42,7 @@ cargo test                            # all inline tests at default features, no
 cargo test --all-features             # full-feature test run (contract test covers all 37 examples)
 cargo check --tests --no-default-features --features sqlite   # per-feature trim check (also: mysql, pgsql, http, http-client, http-server, mq, archive, cache, socket)
 cargo test module::db::db::test::db_not_bound_test          # single test: module::<目录>::<file>::<testmod>::<fn>
-cargo clippy                          # no repo config; defaults apply
+cargo clippy --all-targets --all-features -- -D warnings   # lint gate: [lints] in Cargo.toml + clippy.toml (see Runtime/Tooling Preferences)
 cargo fmt                             # defaults apply; run before every commit (see Code Conventions)
 ```
 
@@ -57,9 +57,9 @@ First build is slow: `mlua` `vendored` compiles Lua 5.4 C sources from scratch (
   Then add an `examples/<feature>/<name>.lua` (feature dir mirrors the module's directory).
 - **对外 API 变更必须同步文档**：任何对外 Lua API 的变更（新增模块/函数/参数、行为或错误语义变化）完成后，必须同步更新 `README.md`（模块一览/说明）和 `skills/rua/SKILL.md`（签名、Gotchas）；文档未同步的 API 变更视同未完成。
 - **Naming**: Lua function names are `snake_case`, verbs first (`get/set/read/write/execute`, `read_/write_/create_/remove_`, `to_/from_` for serde). Stateless/service modules use dot-call (`file.read_string`); objects returned by constructors use colon-call (`task.new(...):start()`, `list.new():push()`, archive handles `:save/:extract`). Verb choices are fixed: deletion is `del` for KV (`cache.del`, Redis-style) and `remove*` for filesystem/list (`file.remove_file`, `list:remove`); once tasks execute with `:run()`, loop/delay/cron scheduling starts with `:start()`; blocking waits are `wait_*` (`rt.wait_ctrl_c`); env access pairs as `env.get`/`env.set`.
-- **Errors**: user-facing runtime errors are `mlua::Error::RuntimeError` / `anyhow!`, English text (`"index starts at 1"`, `"mqtt already connected"`). Serde failures are `mlua::Error::SerializeError`. Background failures go through `RuntimeState::report_error(source, err)` — calls the `rt.on_error` Lua hook when registered, else falls back to `println!`. No logging crate — plain `println!` fallback only.
+- **Errors**: user-facing runtime errors are `mlua::Error::RuntimeError` / `anyhow!`, English text (`"index starts at 1"`, `"mqtt already connected"`). Serde failures are `mlua::Error::SerializeError`. Background failures go through `RuntimeState::report_error(source, err)` — calls the `rt.on_error` Lua hook when registered, else falls back to `println!`. No logging crate — plain `println!` fallback only. Production code never panics: no `.unwrap()`/`.expect()`/`panic!`/`unreachable!` outside `#[cfg(test)]` (clippy denies them) — an invariant becomes `ok_or_else(|| LuaError::RuntimeError(..))`/`?`/`anyhow::bail!`. `let _ =` on the `Result` of a send/write/flush fails the ohmyrust audit (`SILENT_ERROR_DROP`): report it (`report_error`, or `eprintln!` on the exit path) or, when the failure is meaningless by design (best-effort sends on a shutdown path), waive it in `.ohmyrust/project.json` with a reason.
 - **Comments**: mixed Chinese/English inline; commit messages are Conventional Commits with Chinese descriptions (`feat(sql): 添加mysql支持`).
-- **Run `cargo fmt` before committing**: no CI, no pre-commit hook, no `rust-toolchain.toml` pin — nothing enforces formatting on the commit path, so hand-written code carries fmt dirt and each round that runs fmt produces a format-only diff (e.g. `#[cfg]`-gated `use` lines reorder import groups; long one-liners get block-wrapped). End every round of edits with `cargo fmt`, or at least `cargo fmt --check`.
+- **Run `cargo fmt` before committing**: no pre-commit hook, no `rust-toolchain.toml` pin — only CI (`.github/workflows/ci.yml`: `cargo fmt --all -- --check`, clippy `-D warnings`, `cargo test --all-targets`; push to `master` and PRs) rejects it after the fact, so hand-written code carries fmt dirt and each round that runs fmt produces a format-only diff (e.g. `#[cfg]`-gated `use` lines reorder import groups; long one-liners get block-wrapped). End every round of edits with `cargo fmt`, or at least `cargo fmt --check`.
 - **Keep `[profile.release]` size-tuned** (`opt-level = "z"`, `strip`, `lto = true`, `codegen-units = 1`, `panic = "unwind"`) — do not undo it. `panic = "abort"` is forbidden: mlua's `extern "C-unwind"` callbacks call the nounwind `callback_error_ext`, rustc emits a terminate landing pad there, and `lua_error`'s longjmp trips `panic_cannot_unwind` — every built-in module error (even inside `pcall`) then aborts release builds.
 - Userdata types must call `lua.register_userdata_type::<T>(...)` before being exposed (task handles, lists, points, archive handles, http form data).
 
@@ -76,7 +76,7 @@ One directory = one Cargo feature = one module group; the directory name is the 
 Rules that hold in every shape:
 
 1. One `LuaModule` per file, file name = `NAME` = `require` name (`snake_case`); never two modules in one file, never one `impl LuaModule` across files. The Rust type is `<Name>Module` with `<Name>` the PascalCase of the require name (`redis` → `RedisModule`, `mysql` → `MysqlModule`, `pgsql` → `PgsqlModule`).
-2. `mod.rs` holds only: `//!` group doc, `mod` declarations (feature-gated when members have own features), `#![allow(clippy::module_inception)]` iff a `<dir>/<dir>.rs` exists, and helpers shared by ≥2 files of the group (`archive::off_thread`, `socket::timed`). It never implements `LuaModule`.
+2. `mod.rs` holds only: `//!` group doc, `mod` declarations (feature-gated when members have own features), `#![allow(clippy::module_inception, reason = "the group's <dir>.rs file shares the directory name (Module Layout Rules rule 2)")]` iff a `<dir>/<dir>.rs` exists, and helpers shared by ≥2 files of the group (`archive::off_thread`, `socket::timed`). It never implements `LuaModule`.
 3. Feature wiring: a facade with a standalone implementation has its own feature (`cache = []`) and each backend feature includes it (`redis = ["cache", "dep:redis"]`); a facade without one has no feature, compiles under `any(backends)`, and gets an umbrella feature for all (`db = ["mysql", "pgsql", "sqlite"]`); a lone backend shares the directory feature (`mq = ["dep:rumqttc"]`) and gets its own only when a second backend arrives; a split-implementation module may give each sub-area file its own feature behind an umbrella (`http = ["http-client", "http-server"]`: the module compiles under `any(http-client, http-server)` and `registry` cfg-gates each `register` call)
 4. Feature-less always-compiled modules sit directly under `src/module/` (`project.rs`).
 5. Every `LuaModule` then follows "Adding a Lua module requires all steps" (`use` in `src/module/mod.rs`, `BUILTIN`, `ALL`, `examples/<feature>/<name>.lua`).
@@ -114,12 +114,15 @@ A deliberate shape to keep (do not "fix" it): `cache` is process-local KV, sugar
 - `src/core/context.rs` — Lua creation/leak + script/task execution
 - `src/module/mod.rs` — `LuaModule` trait, `ALL`, cfg-gated `BUILTIN` table; BUILTIN order: `CacheModule, MqttModule, MysqlModule, DbModule, PgsqlModule, SqliteModule, RedisModule, SerdeModule, ConfigModule, TimeModule, EnvModule, LogModule, TaskModule, ListModule, RtModule, ExtModule, StrModule, CmdModule, GeoModule, FileModule, TarModule, ZipModule, HttpModule, TcpModule, UdpModule, ProjectModule, ChanModule, Base64Module, HashModule, HexModule, PathModule, RandomModule, UriModule, WsModule`
 - `Cargo.toml` — `[features]` (directory features + optional deps) + release profile
+- `clippy.toml`, `justfile`, `deny.toml`, `.github/workflows/ci.yml`, `.ohmyrust/project.json` — lint gate config, task runner, supply-chain config, CI, ohmyrust memory + audit waivers
 - `README.md` — purpose and module list (Chinese)
 - `examples/<feature>/*.lua` — per-module API reference
 
 ## Runtime/Tooling Preferences
 
-- Rust edition 2024; recent toolchain required. No `rust-toolchain.toml` pin, no `.cargo/config.toml`, no `build.rs`, no CI.
+- Rust edition 2024; recent toolchain required. No `rust-toolchain.toml` pin, no `.cargo/config.toml`, no `build.rs`.
+- CI = `.github/workflows/ci.yml` (stable + clippy/rustfmt, Swatinem/rust-cache; push to `master` and PRs): `cargo fmt --all -- --check`, `cargo clippy --all-targets --all-features -- -D warnings`, `cargo test --all-targets` (default features; the `--all-features` run stays a local command).
+- Lint gate (ohmyrust `init`, decisions in `.ohmyrust/project.json`): `[lints]` in `Cargo.toml` + `clippy.toml` = BeautifulRust set — no `unwrap`/`expect`/`panic!` outside `#[cfg(test)]`, every `#[allow]`/`#[expect]` carries `reason = "..."`, no raw `bool` fn parameters (two-variant enum), lossy casts flagged. `justfile` (`check`/`test`/`fmt`/`cov`/`audit`) wraps the same commands (`just` optional). `deny.toml` and the `audit` recipe need cargo-deny/cargo-audit/cargo-machete — not installed locally, not run in CI. `.ohmyrust/project.json` also holds the audit `waivers` (`{ rule, file, reason }`, file-scoped) read by the ohmyrust `audit.mjs` scan; `init.mjs --force` overwrites the file and drops them.
 - `Cargo.lock` is committed; keep it updated with dependency changes.
 - Windows/macOS/Linux all buildable; tests use `std::env::temp_dir()` for file I/O.
 

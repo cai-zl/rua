@@ -124,7 +124,7 @@ impl Schema {
                 }
                 other => {
                     let bytes: &[u8] = match &other {
-                        LuaValue::String(s) => &*s.as_bytes(),
+                        LuaValue::String(s) => &s.as_bytes(),
                         _ => b"",
                     };
                     if bytes.is_empty() {
@@ -213,7 +213,7 @@ fn compile_rule(lua: &Lua, path: &str, spec: &LuaValue) -> LuaResult<Rule> {
                             .ok_or_else(|| err("default must be a json value".into()))?;
                         rule.default = Some(j);
                     }
-                    "enum" => rule.enum_ = Some(compile_enum(lua, &value).map_err(|e| err(e))?),
+                    "enum" => rule.enum_ = Some(compile_enum(lua, &value).map_err(&err)?),
                     "min" => match &value {
                         LuaValue::Number(f) => rule.min = Some(*f),
                         LuaValue::Integer(i) => rule.min = Some(*i as f64),
@@ -224,8 +224,8 @@ fn compile_rule(lua: &Lua, path: &str, spec: &LuaValue) -> LuaResult<Rule> {
                         LuaValue::Integer(i) => rule.max = Some(*i as f64),
                         _ => return Err(err("max must be a number".into())),
                     },
-                    "min_len" => rule.min_len = Some(len_of(&value).map_err(|e| err(e))?),
-                    "max_len" => rule.max_len = Some(len_of(&value).map_err(|e| err(e))?),
+                    "min_len" => rule.min_len = Some(len_of(&value).map_err(&err)?),
+                    "max_len" => rule.max_len = Some(len_of(&value).map_err(&err)?),
                     "pattern" => match &value {
                         LuaValue::String(s) => rule.pattern = Some(s.to_str()?.to_string()),
                         _ => return Err(err("pattern must be a string".into())),
@@ -339,7 +339,9 @@ fn ensure_no_table(rule: &Rule, source: &str) -> LuaResult<()> {
 /// min_len / max_len: 非负整数
 fn len_of(v: &LuaValue) -> Result<usize, String> {
     match v {
-        LuaValue::Integer(i) if *i >= 0 => Ok(*i as usize),
+        LuaValue::Integer(i) if *i >= 0 => {
+            usize::try_from(*i).map_err(|_| "must be a non-negative integer".into())
+        }
         _ => Err("must be a non-negative integer".into()),
     }
 }
@@ -414,15 +416,15 @@ fn apply_value(
                 return fail(errors, path, "must be a string".into());
             };
             let n = s.as_bytes().len();
-            if let Some(min) = rule.min_len {
-                if n < min {
-                    return fail(errors, path, format!("length must be >= {min}"));
-                }
+            if let Some(min) = rule.min_len
+                && n < min
+            {
+                return fail(errors, path, format!("length must be >= {min}"));
             }
-            if let Some(max) = rule.max_len {
-                if n > max {
-                    return fail(errors, path, format!("length must be <= {max}"));
-                }
+            if let Some(max) = rule.max_len
+                && n > max
+            {
+                return fail(errors, path, format!("length must be <= {max}"));
             }
             if let Some(p) = &rule.pattern {
                 let hit = pattern_match(lua, s, p)?;
@@ -433,6 +435,10 @@ fn apply_value(
             value
         }
         Kind::Integer => {
+            #[allow(
+                clippy::cast_possible_truncation,
+                reason = "the integral_i64 guard proves f is an integer within i64 range"
+            )]
             let i: i64 = match (&value, src) {
                 (LuaValue::Integer(i), _) => *i,
                 (LuaValue::Number(f), _) if integral_i64(*f) => *f as i64,
@@ -461,7 +467,12 @@ fn apply_value(
                 return fail(errors, path, msg);
             }
             if integral_i64(n) {
-                LuaValue::Integer(n as i64)
+                #[allow(
+                    clippy::cast_possible_truncation,
+                    reason = "integral_i64 just proved n is an integer within i64 range"
+                )]
+                let i = n as i64;
+                LuaValue::Integer(i)
             } else {
                 LuaValue::Number(n)
             }
@@ -510,15 +521,15 @@ fn apply_value(
             if count != len {
                 return fail(errors, path, "must be an array".into());
             }
-            if let Some(min) = rule.min_len {
-                if len < min {
-                    return fail(errors, path, format!("length must be >= {min}"));
-                }
+            if let Some(min) = rule.min_len
+                && len < min
+            {
+                return fail(errors, path, format!("length must be >= {min}"));
             }
-            if let Some(max) = rule.max_len {
-                if len > max {
-                    return fail(errors, path, format!("length must be <= {max}"));
-                }
+            if let Some(max) = rule.max_len
+                && len > max
+            {
+                return fail(errors, path, format!("length must be <= {max}"));
             }
             if let Some(items) = &rule.items {
                 for i in 1..=len {
@@ -536,16 +547,16 @@ fn apply_value(
         }
     };
     // enum 在类型转换之后比较
-    if let Some(list) = &rule.enum_ {
-        if !list.iter().any(|e| scalar_eq(&v, e)) {
-            let joined = list
-                .iter()
-                .map(display_scalar)
-                .collect::<Vec<_>>()
-                .join(", ");
-            errors.push((path.to_string(), format!("must be one of: {joined}")));
-            return Ok(None);
-        }
+    if let Some(list) = &rule.enum_
+        && !list.iter().any(|e| scalar_eq(&v, e))
+    {
+        let joined = list
+            .iter()
+            .map(display_scalar)
+            .collect::<Vec<_>>()
+            .join(", ");
+        errors.push((path.to_string(), format!("must be one of: {joined}")));
+        return Ok(None);
     }
     Ok(Some(v))
 }
@@ -557,15 +568,15 @@ fn integral_i64(f: f64) -> bool {
 
 /// min / max 约束; 返回错误文案 (None = 通过)
 fn range_msg(v: f64, rule: &Rule) -> Option<String> {
-    if let Some(min) = rule.min {
-        if v < min {
-            return Some(format!("must be >= {min}"));
-        }
+    if let Some(min) = rule.min
+        && v < min
+    {
+        return Some(format!("must be >= {min}"));
     }
-    if let Some(max) = rule.max {
-        if v > max {
-            return Some(format!("must be <= {max}"));
-        }
+    if let Some(max) = rule.max
+        && v > max
+    {
+        return Some(format!("must be <= {max}"));
     }
     None
 }

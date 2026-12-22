@@ -48,7 +48,7 @@ impl Level {
     }
 
     fn current() -> Level {
-        LEVELS[LEVEL.load(Ordering::Relaxed) as usize].1
+        LEVELS[usize::from(LEVEL.load(Ordering::Relaxed))].1
     }
 
     fn name(self) -> &'static str {
@@ -63,11 +63,14 @@ impl Level {
 
     /// 级别的小写拼写 (Lua 侧拼写, 见 LEVELS)
     fn key(self) -> &'static str {
-        LEVELS
-            .iter()
-            .find(|(_, level)| *level == self)
-            .map(|(name, _)| *name)
-            .unwrap()
+        // 与 LEVELS 的拼写一一对应 (Lua 函数名)
+        match self {
+            Self::Trace => "trace",
+            Self::Debug => "debug",
+            Self::Info => "info",
+            Self::Warn => "warn",
+            Self::Error => "error",
+        }
     }
 
     fn color(self) -> ColoredString {
@@ -92,10 +95,10 @@ fn parse_level(s: &str) -> LuaResult<Level> {
 
 /// table 走 serde.to_json 同一序列化 (循环引用 / 含 function 等报错时退回 tostring), 其余按 tostring 规则
 fn value_text(v: &LuaValue) -> String {
-    if matches!(v, LuaValue::Table(_)) {
-        if let Ok(json) = serde_json::to_string(v) {
-            return json;
-        }
+    if matches!(v, LuaValue::Table(_))
+        && let Ok(json) = serde_json::to_string(v)
+    {
+        return json;
     }
     v.to_string().unwrap_or_else(|e| e.to_string())
 }
@@ -178,6 +181,10 @@ impl LogModule {
         Ok(())
     }
 
+    #[allow(
+        clippy::new_ret_no_self,
+        reason = "Lua-facing constructor: the Self value is wrapped in LuaResult and registered via create_function"
+    )]
     fn new(_lua: &Lua, name: String) -> LuaResult<Logger> {
         Ok(Logger { name, level: None })
     }

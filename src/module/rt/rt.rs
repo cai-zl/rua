@@ -71,7 +71,9 @@ impl RtModule {
     /// 以指定退出码结束进程: 先执行 on_shutdown 钩子与资源关闭, 再退出 (os.exit 会跳过这些)
     async fn exit(lua: Lua, code: Option<i32>) -> LuaResult<()> {
         RuntimeState::get(&lua).shutdown().await;
-        let _ = std::io::stdout().flush();
+        if let Err(e) = std::io::stdout().flush() {
+            eprintln!("rt.exit: failed to flush stdout: {e}");
+        }
         std::process::exit(code.unwrap_or(0));
     }
 

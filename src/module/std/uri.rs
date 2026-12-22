@@ -43,15 +43,15 @@ impl LuaUserData for UriUserData {
         });
         // path/query/fragment 原样存储, 需要 percent 编码时用 uri.encode 自行处理
         fields.add_field_method_set("path", |_, this, p: String| {
-            let _ = this.url.set_path(&p);
+            this.url.set_path(&p);
             Ok(())
         });
         fields.add_field_method_set("query", |_, this, q: Option<String>| {
-            let _ = this.url.set_query(q.as_deref());
+            this.url.set_query(q.as_deref());
             Ok(())
         });
         fields.add_field_method_set("fragment", |_, this, f: Option<String>| {
-            let _ = this.url.set_fragment(f.as_deref());
+            this.url.set_fragment(f.as_deref());
             Ok(())
         });
         fields.add_field_method_set("username", |_, this, u: String| {
@@ -80,7 +80,7 @@ impl LuaUserData for UriUserData {
         });
         methods.add_method_mut("set_query_table", |_, this, tbl: LuaTable| {
             let q = build_query(&tbl)?;
-            let _ = this.url.set_query(Some(&q));
+            this.url.set_query(Some(&q));
             Ok(())
         });
         methods.add_meta_method(mlua::MetaMethod::ToString, |_, this, ()| {
@@ -186,7 +186,7 @@ impl UriModule {
     /// 组件级 percent 编码: 非 [A-Za-z0-9] 全部转义, 空格 -> %20
     fn encode(_: &Lua, s: String) -> LuaResult<String> {
         Ok(
-            percent_encoding::utf8_percent_encode(&s, &percent_encoding::NON_ALPHANUMERIC)
+            percent_encoding::utf8_percent_encode(&s, percent_encoding::NON_ALPHANUMERIC)
                 .to_string(),
         )
     }

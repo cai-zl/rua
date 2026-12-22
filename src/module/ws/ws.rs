@@ -107,7 +107,7 @@ impl WsConn {
         let bytes = msg.len();
         if self.queued.fetch_add(bytes, Ordering::Relaxed) + bytes > MAX_WS_QUEUE_BYTES {
             self.queued.fetch_sub(bytes, Ordering::Relaxed);
-            let _ = self.kick.send_replace(());
+            self.kick.send_replace(());
             return Err(LuaError::RuntimeError("websocket send queue full".into()));
         }
         if tx.send(msg).is_err() {

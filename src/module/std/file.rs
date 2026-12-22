@@ -15,7 +15,7 @@ impl FileModule {
 
     /// 二进制读取, 返回字节串
     async fn read_bytes(lua: Lua, path: String) -> LuaResult<LuaString> {
-        Ok(lua.create_string(fs::read(&path).await?)?)
+        lua.create_string(fs::read(&path).await?)
     }
 
     async fn write_bytes(_lua: Lua, (path, bytes): (String, LuaString)) -> LuaResult<()> {
@@ -29,6 +29,10 @@ impl FileModule {
         t.set("size", m.len() as i64)?;
         t.set("is_file", m.is_file())?;
         t.set("is_dir", m.is_dir())?;
+        #[allow(
+            clippy::cast_possible_truncation,
+            reason = "milliseconds since the Unix epoch of a filesystem timestamp fit in i64"
+        )]
         let modified_ms = m
             .modified()?
             .duration_since(std::time::UNIX_EPOCH)

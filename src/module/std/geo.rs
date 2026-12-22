@@ -33,6 +33,7 @@ impl GeoModule {
     }
 }
 
+#[derive(Debug)]
 pub struct PointUserData {
     x: f64,
     y: f64,

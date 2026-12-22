@@ -25,16 +25,16 @@ impl HashModule {
     }
 
     fn hmac_sha1(_: &Lua, (key, s): (LuaString, LuaString)) -> LuaResult<String> {
-        let mut mac = hmac::Hmac::<sha1::Sha1>::new_from_slice(&*key.as_bytes())
-            .expect("hmac accepts any key length");
-        mac.update(&*s.as_bytes());
+        let mut mac = hmac::Hmac::<sha1::Sha1>::new_from_slice(&key.as_bytes())
+            .map_err(|_| LuaError::RuntimeError("hmac rejected the key".to_string()))?;
+        mac.update(&s.as_bytes());
         Ok(hex::encode(mac.finalize().into_bytes()))
     }
 
     fn hmac_sha256(_: &Lua, (key, s): (LuaString, LuaString)) -> LuaResult<String> {
-        let mut mac = hmac::Hmac::<sha2::Sha256>::new_from_slice(&*key.as_bytes())
-            .expect("hmac accepts any key length");
-        mac.update(&*s.as_bytes());
+        let mut mac = hmac::Hmac::<sha2::Sha256>::new_from_slice(&key.as_bytes())
+            .map_err(|_| LuaError::RuntimeError("hmac rejected the key".to_string()))?;
+        mac.update(&s.as_bytes());
         Ok(hex::encode(mac.finalize().into_bytes()))
     }
 }

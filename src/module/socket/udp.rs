@@ -65,7 +65,7 @@ impl LuaUserData for UdpSocket {
         // 借用不进 async 块: 先把 Arc 克隆出来
         methods.add_async_method("send_to", |_, this, (data, addr): (LuaString, String)| {
             let inner = this.inner.clone();
-            async move { Ok(inner.send_to(&*data.as_bytes(), &addr).await?) }
+            async move { Ok(inner.send_to(&data.as_bytes(), &addr).await?) }
         });
         methods.add_async_method(
             "recvfrom",

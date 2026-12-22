@@ -161,7 +161,7 @@ impl LuaModule for MyModule {
 cargo check                # 类型检查 (default = std + rt)
 cargo test                 # 单元测试 (内联在各模块文件, 无需外部服务)
 cargo test --all-features  # 全量 feature 下的测试
-cargo clippy               # lint
+cargo clippy --all-targets --all-features -- -D warnings  # lint (CI 同样检查)
 ```
 
 提交信息使用 Conventional Commits，描述用中文，如 `feat(sql): 添加mysql支持`。

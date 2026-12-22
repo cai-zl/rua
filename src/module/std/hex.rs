@@ -14,7 +14,7 @@ impl HexModule {
     fn decode(lua: &Lua, s: LuaString) -> LuaResult<LuaString> {
         let bytes = hex::decode(s.as_bytes())
             .map_err(|e| LuaError::RuntimeError(format!("invalid hex: {e}")))?;
-        Ok(lua.create_string(&bytes)?)
+        lua.create_string(&bytes)
     }
 }
 

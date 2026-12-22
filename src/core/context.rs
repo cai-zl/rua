@@ -7,6 +7,7 @@ use crate::core::state::RuntimeState;
 use crate::module::project::ProjectModule;
 use crate::module::{self, LuaModule};
 
+#[derive(Debug)]
 pub struct Context {
     pub lua: &'static Lua,
 }

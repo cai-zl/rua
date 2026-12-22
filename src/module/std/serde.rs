@@ -56,14 +56,14 @@ impl SerdeModule {
     /// 语法校验: 合法返回 (true, None), 非法返回 (false, Some(解析器错误原因))
     /// IgnoredAny 只走解析器不建值树; 用 from_slice 而非 from_str: 非法 UTF-8 当作非法文档返回, 而不是在参数转换时抛错
     fn is_json(_lua: &Lua, s: LuaString) -> LuaResult<(bool, Option<String>)> {
-        Ok(match serde_json::from_slice::<IgnoredAny>(&*s.as_bytes()) {
+        Ok(match serde_json::from_slice::<IgnoredAny>(&s.as_bytes()) {
             Ok(_) => (true, None),
             Err(e) => (false, Some(e.to_string())),
         })
     }
 
     fn is_toml(_lua: &Lua, s: LuaString) -> LuaResult<(bool, Option<String>)> {
-        Ok(match toml::from_slice::<IgnoredAny>(&*s.as_bytes()) {
+        Ok(match toml::from_slice::<IgnoredAny>(&s.as_bytes()) {
             Ok(_) => (true, None),
             Err(e) => (false, Some(e.to_string())),
         })
@@ -71,7 +71,7 @@ impl SerdeModule {
 
     fn is_yaml(_lua: &Lua, s: LuaString) -> LuaResult<(bool, Option<String>)> {
         Ok(
-            match serde_yaml_ng::from_slice::<IgnoredAny>(&*s.as_bytes()) {
+            match serde_yaml_ng::from_slice::<IgnoredAny>(&s.as_bytes()) {
                 Ok(_) => (true, None),
                 Err(e) => (false, Some(e.to_string())),
             },
@@ -234,8 +234,8 @@ impl XmlElement {
                     if let Some(element) = stack.pop() {
                         if stack.is_empty() {
                             root = Some(element);
-                        } else {
-                            stack.last_mut().unwrap().children.push(element);
+                        } else if let Some(parent) = stack.last_mut() {
+                            parent.children.push(element);
                         }
                     }
                 }

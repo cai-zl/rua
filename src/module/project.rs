@@ -23,6 +23,13 @@ struct ProjectState {
 
 pub struct ProjectModule;
 
+/// 脚手架布局: Simple = rua.lua + main.lua + src/app.lua; Full 追加 etc/config.toml、ext/、tests/、scripts/、README.md、.gitignore
+#[derive(Clone, Copy)]
+pub(crate) enum Layout {
+    Simple,
+    Full,
+}
+
 /// 从 start 逐级向上找 rua.lua
 fn find_manifest_from(start: &Path) -> Option<PathBuf> {
     start
@@ -92,30 +99,36 @@ impl ProjectModule {
         let manifest = find_manifest_from(&cwd).ok_or_else(|| {
             anyhow::anyhow!("rua.lua not found in {} or any parent", cwd.display())
         })?;
-        std::env::set_current_dir(manifest.parent().unwrap())?;
+        let Some(root) = manifest.parent() else {
+            anyhow::bail!("manifest {} has no parent directory", manifest.display())
+        };
+        std::env::set_current_dir(root)?;
         Ok(manifest)
     }
 
-    fn layout_suffix(full: bool) -> &'static str {
-        if full { " (full layout)" } else { "" }
+    fn layout_suffix(layout: Layout) -> &'static str {
+        match layout {
+            Layout::Simple => "",
+            Layout::Full => " (full layout)",
+        }
     }
 
-    /// 生成项目骨架: 简单目录 <name>/rua.lua + main.lua + src/app.lua; full 在此基础上追加 config.toml/ext/tests/scripts/README/.gitignore
-    pub(crate) fn scaffold(name: &str, full: bool) -> anyhow::Result<()> {
+    /// 生成项目骨架: 简单目录 <name>/rua.lua + main.lua + src/app.lua; Full 在此基础上追加 config.toml/ext/tests/scripts/README/.gitignore
+    pub(crate) fn scaffold(name: &str, layout: Layout) -> anyhow::Result<()> {
         let root = Path::new(name);
         if root.exists() {
             anyhow::bail!("directory `{name}` already exists");
         }
-        Self::write_scaffold(root, full)?;
+        Self::write_scaffold(root, layout)?;
         println!(
             "created `{name}`{}; try: cd {name} && rua run",
-            Self::layout_suffix(full)
+            Self::layout_suffix(layout)
         );
         Ok(())
     }
 
     /// rua init: 在当前 (空) 目录生成同套骨架; 目录非空即拒绝, 不写任何文件
-    pub(crate) fn init(dir: &Path, full: bool) -> anyhow::Result<()> {
+    pub(crate) fn init(dir: &Path, layout: Layout) -> anyhow::Result<()> {
         let entries: Vec<String> = std::fs::read_dir(dir)?
             .map(|e| e.map(|e| e.file_name().to_string_lossy().into_owned()))
             .collect::<std::io::Result<_>>()?;
@@ -131,16 +144,16 @@ impl ProjectModule {
                 entries.len()
             );
         }
-        let name = Self::write_scaffold(dir, full)?;
+        let name = Self::write_scaffold(dir, layout)?;
         println!(
             "created `{name}`{}; try: rua run",
-            Self::layout_suffix(full)
+            Self::layout_suffix(layout)
         );
         Ok(())
     }
 
     /// 写入骨架文件, 返回 <name> (取末级目录名: rua new a/b/demo → demo)
-    fn write_scaffold(root: &Path, full: bool) -> anyhow::Result<String> {
+    fn write_scaffold(root: &Path, layout: Layout) -> anyhow::Result<String> {
         let display = root
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
@@ -148,12 +161,33 @@ impl ProjectModule {
         let mut files = vec![
             (
                 "rua.lua",
-                if full { MANIFEST_FULL } else { MANIFEST }.to_string(),
+                if matches!(layout, Layout::Full) {
+                    MANIFEST_FULL
+                } else {
+                    MANIFEST
+                }
+                .to_string(),
             ),
-            ("main.lua", if full { MAIN_FULL } else { MAIN }.to_string()),
-            ("src/app.lua", if full { APP_FULL } else { APP }.to_string()),
+            (
+                "main.lua",
+                if matches!(layout, Layout::Full) {
+                    MAIN_FULL
+                } else {
+                    MAIN
+                }
+                .to_string(),
+            ),
+            (
+                "src/app.lua",
+                if matches!(layout, Layout::Full) {
+                    APP_FULL
+                } else {
+                    APP
+                }
+                .to_string(),
+            ),
         ];
-        if full {
+        if matches!(layout, Layout::Full) {
             files.extend([
                 ("etc/config.toml", CONFIG_TOML.replace("<name>", &display)),
                 ("ext/hello.lua", HELLO_EXT.to_string()),
@@ -577,8 +611,8 @@ mod test {
         std::fs::create_dir_all(&base).unwrap();
         let simple = base.join("simple");
         let full = base.join("full");
-        ProjectModule::scaffold(simple.to_str().unwrap(), false).unwrap();
-        ProjectModule::scaffold(full.to_str().unwrap(), true).unwrap();
+        ProjectModule::scaffold(simple.to_str().unwrap(), Layout::Simple).unwrap();
+        ProjectModule::scaffold(full.to_str().unwrap(), Layout::Full).unwrap();
         for rel in ["rua.lua", "main.lua", "src/app.lua"] {
             assert!(simple.join(rel).is_file(), "{rel}");
             assert!(full.join(rel).is_file(), "{rel}");
@@ -599,7 +633,7 @@ mod test {
                 .unwrap()
                 .contains("name = \"full\"")
         );
-        assert!(ProjectModule::scaffold(simple.to_str().unwrap(), false).is_err());
+        assert!(ProjectModule::scaffold(simple.to_str().unwrap(), Layout::Simple).is_err());
         std::fs::remove_dir_all(&base).unwrap();
     }
 
@@ -612,7 +646,7 @@ mod test {
         std::fs::write(occupied.join("note.txt"), "x").unwrap();
         std::fs::create_dir_all(&empty).unwrap();
         // 非空 (含子目录) 拒绝, 错误列出条目, 且不写任何文件
-        let err = ProjectModule::init(&occupied, false)
+        let err = ProjectModule::init(&occupied, Layout::Simple)
             .unwrap_err()
             .to_string();
         assert!(
@@ -622,7 +656,7 @@ mod test {
             "{err}"
         );
         assert!(!occupied.join("rua.lua").exists());
-        ProjectModule::init(&empty, true).unwrap();
+        ProjectModule::init(&empty, Layout::Full).unwrap();
         for rel in [
             "rua.lua",
             "main.lua",

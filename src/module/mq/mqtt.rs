@@ -16,6 +16,17 @@ const RECONNECT_DELAY: Duration = Duration::from_secs(2);
 /// mqtt 模块的状态; 同时放进 Lua app_data, mq.use(mqtt) 绑定的就是这一份 (同 redis 的 RedisState)
 pub(crate) type MqttState = Arc<RwLock<Mqtt>>;
 
+/// mqtt.init 参数组 (id, host, port, username, password, qos, tls); mqtt 模块与 mq 门面共用同一 Lua 签名
+pub(crate) type MqttInitArgs = (
+    String,
+    String,
+    u16,
+    Option<String>,
+    Option<String>,
+    Option<u8>,
+    Option<bool>,
+);
+
 /// mq.use 的入参校验: 必须是 require("mqtt") 返回的那个模块 table (package.loaded.mqtt)
 pub(crate) fn expect_module(lua: &Lua, module: &LuaTable) -> LuaResult<()> {
     let loaded = lua
@@ -68,16 +79,7 @@ impl MqttModule {
         api.set(
             "init",
             lua.create_async_function(
-                move |_lua,
-                      (id, host, port, username, password, qos, tls): (
-                    String,
-                    String,
-                    u16,
-                    Option<String>,
-                    Option<String>,
-                    Option<u8>,
-                    Option<bool>,
-                )| {
+                move |_lua, (id, host, port, username, password, qos, tls): MqttInitArgs| {
                     let m = m.clone();
                     async move {
                         op_init(&m.inner, id, host, port, username, password, qos, tls).await?;
@@ -147,6 +149,10 @@ impl MqttModule {
 }
 
 /// 写入连接参数 (id/host/port/凭据/qos/tls); mqtt 模块与 mq 门面共用
+#[expect(
+    clippy::too_many_arguments,
+    reason = "params mirror the Lua mqtt.init(id, host, port, username, password, qos, tls) positional API; grouping would break the 1:1 mapping"
+)]
 pub(crate) async fn op_init(
     state: &MqttState,
     id: String,

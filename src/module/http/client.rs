@@ -15,18 +15,25 @@ use crate::core::lua_err;
 /// 上限避免 get/post_json/request 把超大响应整体读进内存导致 OOM (download 本身流式, 不受限)
 const MAX_RESPONSE_BYTES: usize = 10 * 1024 * 1024;
 
-// 服务端测试也用这个客户端发回环请求
-pub(super) static CLIENT: LazyLock<Client> = LazyLock::new(|| {
+static CLIENT: LazyLock<Result<Client, String>> = LazyLock::new(|| {
     Client::builder()
         .connect_timeout(Duration::from_secs(10))
         .timeout(Duration::from_secs(60))
         .build()
-        .expect("failed to build http client")
+        .map_err(|e| format!("failed to build http client: {e}"))
 });
+
+/// 克隆句柄 (Client 内部是 Arc, clone 便宜); 构建失败 (TLS 后端初始化等) 只在首次调用时报错
+pub(super) fn http_client() -> anyhow::Result<Client> {
+    CLIENT
+        .as_ref()
+        .map(Client::clone)
+        .map_err(anyhow::Error::msg)
+}
 
 impl HttpModule {
     async fn download(url: String, path: String) -> anyhow::Result<()> {
-        let mut res = CLIENT
+        let mut res = http_client()?
             .get(&url)
             .send()
             .await?
@@ -43,7 +50,7 @@ impl HttpModule {
     }
 
     async fn get(url: String, query: Option<LuaTable>) -> anyhow::Result<HttpResponse> {
-        let mut req = CLIENT.get(&url);
+        let mut req = http_client()?.get(&url);
         if let Some(q) = query {
             req = req.query(&q);
         }
@@ -51,7 +58,7 @@ impl HttpModule {
     }
 
     async fn post_json(url: String, body: LuaTable) -> anyhow::Result<HttpResponse> {
-        HttpResponse::from_response(CLIENT.post(&url).json(&body).send().await?).await
+        HttpResponse::from_response(http_client()?.post(&url).json(&body).send().await?).await
     }
 
     async fn post_form(url: String, form: LuaTable) -> anyhow::Result<HttpResponse> {
@@ -63,7 +70,7 @@ impl HttpModule {
             };
             data.push((k.to_owned(), v.to_owned()));
         }
-        HttpResponse::from_response(CLIENT.post(&url).form(&data).send().await?).await
+        HttpResponse::from_response(http_client()?.post(&url).form(&data).send().await?).await
     }
 
     /// Generic request: `{ url, method = "GET", headers = {..}, body = "str" | table, timeout_ms = 5000 }`.
@@ -76,7 +83,7 @@ impl HttpModule {
         let timeout_ms: Option<u64> = opts.get("timeout_ms")?;
         let method = method.unwrap_or_else(|| "GET".to_string());
         let method = reqwest::Method::from_bytes(method.to_uppercase().as_bytes())?;
-        let mut req = CLIENT.request(method, &url);
+        let mut req = http_client()?.request(method, &url);
         if let Some(ms) = timeout_ms {
             req = req.timeout(Duration::from_millis(ms));
         }
@@ -106,7 +113,7 @@ impl HttpModule {
     }
 
     async fn lua_download(_lua: Lua, (url, path): (String, String)) -> LuaResult<()> {
-        Ok(Self::download(url, path).await.map_err(lua_err)?)
+        Self::download(url, path).await.map_err(lua_err)
     }
 
     async fn lua_get(
@@ -181,7 +188,7 @@ impl HttpFormDataUserData {
             }
         }
         HttpResponse::from_response(
-            CLIENT
+            http_client()?
                 .post(&url)
                 .multipart(multipart)
                 .send()
@@ -203,7 +210,7 @@ impl LuaUserData for HttpFormDataUserData {
             Ok(())
         });
         methods.add_async_method_mut("send", async |_lua, mut this, url: String| {
-            Ok(this.send(url).await.map_err(lua_err)?)
+            this.send(url).await.map_err(lua_err)
         });
     }
 }

@@ -121,9 +121,9 @@ impl<DB: Driver> LuaUserData for TxConn<DB> {
                     .tx
                     .as_mut()
                     .ok_or_else(|| LuaError::RuntimeError("transaction already finished".into()))?;
-                Ok(query::<DB>(&lua, &mut **tx, &sql, params)
+                query::<DB>(&lua, &mut **tx, &sql, params)
                     .await
-                    .map_err(lua_err)?)
+                    .map_err(lua_err)
             },
         );
         methods.add_async_method_mut(
@@ -133,9 +133,9 @@ impl<DB: Driver> LuaUserData for TxConn<DB> {
                     .tx
                     .as_mut()
                     .ok_or_else(|| LuaError::RuntimeError("transaction already finished".into()))?;
-                Ok(execute::<DB>(&mut **tx, &sql, params)
+                execute::<DB>(&mut **tx, &sql, params)
                     .await
-                    .map_err(lua_err)?)
+                    .map_err(lua_err)
             },
         );
         methods.add_async_method_mut(
@@ -145,9 +145,7 @@ impl<DB: Driver> LuaUserData for TxConn<DB> {
                     .tx
                     .as_mut()
                     .ok_or_else(|| LuaError::RuntimeError("transaction already finished".into()))?;
-                Ok(insert::<DB>(&mut **tx, &sql, params)
-                    .await
-                    .map_err(lua_err)?)
+                insert::<DB>(&mut **tx, &sql, params).await.map_err(lua_err)
             },
         );
     }
@@ -457,8 +455,9 @@ pub(crate) fn backend_from_module(lua: &Lua, module: &LuaTable) -> LuaResult<Bac
         .globals()
         .get::<LuaTable>("package")?
         .get::<LuaTable>("loaded")?;
-    // 未编译的驱动不在候选里
-    let candidates: &[(&str, fn(&Lua) -> Option<Backend>)] = &[
+    // 未编译的驱动不在候选里; (驱动名, 从 app_data 取共享状态构造 Backend 的函数指针)
+    type Pick = fn(&Lua) -> Option<Backend>;
+    let candidates: &[(&str, Pick)] = &[
         #[cfg(feature = "mysql")]
         (<MySql as Driver>::NAME, |lua| {
             lua.app_data_ref::<DbState<MySql>>()
@@ -476,11 +475,11 @@ pub(crate) fn backend_from_module(lua: &Lua, module: &LuaTable) -> LuaResult<Bac
         }),
     ];
     for (name, state) in candidates {
-        if let Ok(t) = loaded.get::<LuaTable>(*name) {
-            if t.to_pointer() == module.to_pointer() {
-                return state(lua)
-                    .ok_or_else(|| LuaError::RuntimeError(format!("{name} module not loaded")));
-            }
+        if let Ok(t) = loaded.get::<LuaTable>(*name)
+            && t.to_pointer() == module.to_pointer()
+        {
+            return state(lua)
+                .ok_or_else(|| LuaError::RuntimeError(format!("{name} module not loaded")));
         }
     }
     Err(LuaError::RuntimeError(format!(

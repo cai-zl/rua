@@ -338,14 +338,14 @@ mod test {
             .eval::<LuaValue>()
             .unwrap();
         // Lua table 遍历顺序不定, 不比对待定 JSON 文本; 编码结果经 decode 还原后校验
-        let t = decode(&lua, "k", &encode(&v).unwrap()).unwrap();
+        let t = decode(lua, "k", &encode(&v).unwrap()).unwrap();
         let f: LuaFunction = lua
             .load("return function(t) return t.a == 1 and t.b == 'x' end")
             .eval()
             .unwrap();
         let ok = f.call::<bool>(t).unwrap();
         assert!(ok);
-        let err = decode(&lua, "k", "abc").unwrap_err();
+        let err = decode(lua, "k", "abc").unwrap_err();
         assert!(err.to_string().contains("not JSON"));
         let f = lua
             .load("return function() end")

@@ -9,6 +9,10 @@ impl EnvModule {
         Ok(std::env::var(&name).ok())
     }
 
+    #[allow(
+        unsafe_code,
+        reason = "env.set is the Lua-facing way to export a variable to child processes; key/value validated above, see the SAFETY comment"
+    )]
     fn set(_: &Lua, (name, value): (String, String)) -> LuaResult<()> {
         // std::env::set_var 遇到非法 key/value 会 panic (release 下 panic=abort 直接退出进程), 先校验
         if name.is_empty() || name.contains(['=', '\0']) || value.contains('\0') {

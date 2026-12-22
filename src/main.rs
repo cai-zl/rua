@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use clap::{CommandFactory, Parser, Subcommand};
 
 use crate::core::context::Context;
-use crate::module::project::ProjectModule;
+use crate::module::project::{Layout, ProjectModule};
 
 pub mod core;
 pub mod module;
@@ -155,10 +155,12 @@ fn main() -> anyhow::Result<()> {
             Some(Commands::Lua { script, args }) => {
                 Context::new().run_script(&script, &args).await?
             }
-            Some(Commands::New { name, full }) => ProjectModule::scaffold(&name, full)?,
+            Some(Commands::New { name, full }) => {
+                ProjectModule::scaffold(&name, if full { Layout::Full } else { Layout::Simple })?
+            }
             Some(Commands::Init { full }) => {
                 let dir = std::env::current_dir()?;
-                ProjectModule::init(&dir, full)?
+                ProjectModule::init(&dir, if full { Layout::Full } else { Layout::Simple })?
             }
             Some(Commands::Add { name }) => match name {
                 None => println!("{}", ProjectModule::dependables()),

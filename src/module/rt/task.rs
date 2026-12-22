@@ -33,6 +33,13 @@ impl FromLua for TaskType {
     }
 }
 
+/// loop/delay 任务的首跑时机: Immediate = 立即首跑后按间隔循环; Delayed = 先睡一个间隔再首跑
+#[derive(Clone, Copy)]
+enum FirstRun {
+    Immediate,
+    Delayed,
+}
+
 pub struct TaskModule {
     r#type: TaskType,
     handler: LuaFunction,
@@ -123,12 +130,12 @@ impl TaskModule {
         }
     }
 
-    /// Spawns the loop/delay task; `delay_first` sleeps one interval before the first run.
+    /// Spawns the loop/delay task; FirstRun::Delayed sleeps one interval before the first run.
     fn spawn_task(
         state: &Arc<RuntimeState>,
         handler: LuaFunction,
         interval: u64,
-        delay_first: bool,
+        first: FirstRun,
         times: Option<u16>,
         timeout_ms: Option<u64>,
         args: Option<LuaTable>,
@@ -136,7 +143,7 @@ impl TaskModule {
         let d = Duration::from_millis(interval);
         let task_state = state.clone();
         let handle = tokio::spawn(async move {
-            if delay_first {
+            if matches!(first, FirstRun::Delayed) {
                 tokio::time::sleep(d).await;
             }
             match times {
@@ -172,10 +179,7 @@ impl TaskModule {
     ) -> tokio::task::AbortHandle {
         let task_state = state.clone();
         let handle = tokio::spawn(async move {
-            loop {
-                let Some(next) = schedule.upcoming(chrono::Local).next() else {
-                    break;
-                };
+            while let Some(next) = schedule.upcoming(chrono::Local).next() {
                 let wait = (next - chrono::Local::now()).to_std().unwrap_or_default();
                 tokio::time::sleep(wait).await;
                 if !Self::tick(&task_state, &handler, timeout_ms, args.clone()).await {
@@ -226,7 +230,7 @@ impl TaskModule {
                         state,
                         self.handler.clone(),
                         interval,
-                        true,
+                        FirstRun::Delayed,
                         Some(1),
                         self.timeout_ms,
                         args,
@@ -235,7 +239,7 @@ impl TaskModule {
                         state,
                         self.handler.clone(),
                         interval,
-                        false,
+                        FirstRun::Immediate,
                         None,
                         self.timeout_ms,
                         args,
@@ -245,7 +249,9 @@ impl TaskModule {
             TaskType::Cron => Self::spawn_cron(
                 state,
                 self.handler.clone(),
-                self.schedule.clone().expect("cron task has a schedule"),
+                self.schedule.clone().ok_or_else(|| {
+                    mlua::Error::RuntimeError("cron task has no schedule".to_string())
+                })?,
                 self.timeout_ms,
                 args,
             ),
@@ -287,7 +293,7 @@ impl TaskModule {
             state,
             self.handler.clone(),
             interval,
-            true,
+            FirstRun::Delayed,
             Some(count),
             self.timeout_ms,
             args,

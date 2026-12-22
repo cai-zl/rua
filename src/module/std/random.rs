@@ -30,12 +30,22 @@ impl RandomModule {
         if n < 0 {
             return Err(LuaError::RuntimeError("n must be >= 0".to_string()));
         }
+        #[allow(
+            clippy::cast_sign_loss,
+            clippy::cast_possible_truncation,
+            reason = "n >= 0 checked above; a buffer larger than usize::MAX cannot be allocated anyway"
+        )]
         let mut buf = vec![0u8; n as usize];
         fill(&mut buf).map_err(|e| LuaError::RuntimeError(format!("random source failed: {e}")))?;
         lua.create_string(&buf)
     }
 
     /// [0, max] 或 [min, max] 闭区间均匀整数
+    #[allow(
+        clippy::cast_sign_loss,
+        clippy::cast_possible_truncation,
+        reason = "range arithmetic relies on two's-complement wrap, see the comment inside"
+    )]
     fn int(_: &Lua, (min, max): (Option<i64>, Option<i64>)) -> LuaResult<i64> {
         let (lo, hi) = match (min, max) {
             (None, _) => return Err(LuaError::RuntimeError("max must be an integer".to_string())),
@@ -51,6 +61,12 @@ impl RandomModule {
     }
 
     /// n 个随机字符; alphabet 缺省为 A-Za-z0-9
+    #[allow(
+        clippy::cast_sign_loss,
+        clippy::cast_possible_truncation,
+        clippy::cast_lossless,
+        reason = "n >= 0 checked above; bounded() returns a value < chars.len(), usize widens losslessly into u128"
+    )]
     fn string(_: &Lua, (n, alphabet): (i64, Option<String>)) -> LuaResult<String> {
         if n < 0 {
             return Err(LuaError::RuntimeError("n must be >= 0".to_string()));

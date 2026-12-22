@@ -287,6 +287,18 @@ fn translate_placeholders(sql: &str) -> String {
     out
 }
 
+impl LuaModule for PgsqlModule {
+    const NAME: &'static str = <Postgres as Driver>::NAME;
+
+    fn registry(lua: &'static Lua) -> anyhow::Result<()> {
+        let state: DbState<Postgres> = Arc::new(RwLock::new(None));
+        lua.set_app_data(state.clone());
+        let api = db::register_backend::<Postgres>(lua, state)?;
+        lua.register_module(Self::NAME, api)?;
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod test {
     use sqlx::Postgres;
@@ -337,17 +349,5 @@ mod test {
             Postgres::connect_url("postgres://u@h/d".to_string()),
             "postgres://u@h/d"
         );
-    }
-}
-
-impl LuaModule for PgsqlModule {
-    const NAME: &'static str = <Postgres as Driver>::NAME;
-
-    fn registry(lua: &'static Lua) -> anyhow::Result<()> {
-        let state: DbState<Postgres> = Arc::new(RwLock::new(None));
-        lua.set_app_data(state.clone());
-        let api = db::register_backend::<Postgres>(lua, state)?;
-        lua.register_module(Self::NAME, api)?;
-        Ok(())
     }
 }

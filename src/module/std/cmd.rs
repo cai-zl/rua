@@ -30,6 +30,13 @@ pub struct Spawned {
     kill: Arc<Notify>,
 }
 
+/// spawn 的 out 参数: 子进程 stdout/stderr 继承终端 (Inherit) 或丢弃 (Discard)
+#[derive(Clone, Copy)]
+enum OutputMode {
+    Inherit,
+    Discard,
+}
+
 impl Cmd {
     fn new(program: String, args: Vec<String>) -> Self {
         Self {
@@ -104,10 +111,10 @@ impl Cmd {
         Ok(result)
     }
 
-    /// 后台启动并立即返回句柄; out: 子进程输出继承终端 (false 则丢弃); 退出码由后台任务记录, wait 失败走 report_error 并记 -1
-    fn spawn(&self, lua: &Lua, out: bool) -> LuaResult<Spawned> {
+    /// 后台启动并立即返回句柄; OutputMode::Inherit: 子进程输出继承终端 (Discard 则丢弃); 退出码由后台任务记录, wait 失败走 report_error 并记 -1
+    fn spawn(&self, lua: &Lua, out: OutputMode) -> LuaResult<Spawned> {
         let mut command = self.command();
-        if out {
+        if matches!(out, OutputMode::Inherit) {
             command.stdout(Stdio::inherit()).stderr(Stdio::inherit());
         } else {
             command.stdout(Stdio::null()).stderr(Stdio::null());
@@ -191,7 +198,14 @@ impl LuaUserData for Cmd {
         });
         // out 缺省 true
         methods.add_method("spawn", |lua, this, out: Option<bool>| {
-            this.spawn(lua, out.unwrap_or(true))
+            this.spawn(
+                lua,
+                if out.unwrap_or(true) {
+                    OutputMode::Inherit
+                } else {
+                    OutputMode::Discard
+                },
+            )
         });
     }
 }
@@ -267,7 +281,14 @@ impl LuaModule for CmdModule {
             "spawn",
             lua.create_function(
                 |lua, (program, out, args): (String, bool, LuaVariadic<String>)| {
-                    Cmd::new(program, args.to_vec()).spawn(lua, out)
+                    Cmd::new(program, args.to_vec()).spawn(
+                        lua,
+                        if out {
+                            OutputMode::Inherit
+                        } else {
+                            OutputMode::Discard
+                        },
+                    )
                 },
             )?,
         )?;

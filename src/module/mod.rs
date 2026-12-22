@@ -83,8 +83,11 @@ const MODULE_FEATURE: &[(&str, &str)] = &[
     ("zip", "archive"),
 ];
 
+/// 模块注册函数 (BUILTIN 第二列)
+pub(crate) type RegistryFn = fn(&'static Lua) -> anyhow::Result<()>;
+
 /// 内置模块表 (唯一来源): rua lua 按此全量注册, 项目模式按 project.dep 声明按名注册; 未启用的 feature 不在表里
-pub(crate) const BUILTIN: &[(&str, fn(&'static Lua) -> anyhow::Result<()>)] = &[
+pub(crate) const BUILTIN: &[(&str, RegistryFn)] = &[
     #[cfg(feature = "cache")]
     (CacheModule::NAME, CacheModule::registry),
     #[cfg(feature = "mq")]

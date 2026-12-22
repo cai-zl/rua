@@ -11,7 +11,7 @@ use tokio::sync::RwLock;
 
 use crate::core::lua_err;
 use crate::module::LuaModule;
-use crate::module::mq::mqtt::{self, MqttState};
+use crate::module::mq::mqtt::{self, MqttInitArgs, MqttState};
 
 /// mq 当前绑定的后端 (持有 Arc, 克隆即释放 mq 锁; 之后才取后端状态锁, 两锁不嵌套)
 #[derive(Clone)]
@@ -44,6 +44,10 @@ impl Backend {
         }
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "params mirror the Lua mqtt.init(id, host, port, username, password, qos, tls) positional API"
+    )]
     async fn init(
         &self,
         id: String,
@@ -116,16 +120,7 @@ impl LuaModule for MqModule {
         api.set(
             "init",
             lua.create_async_function(
-                move |_lua,
-                      (id, host, port, username, password, qos, tls): (
-                    String,
-                    String,
-                    u16,
-                    Option<String>,
-                    Option<String>,
-                    Option<u8>,
-                    Option<bool>,
-                )| {
+                move |_lua, (id, host, port, username, password, qos, tls): MqttInitArgs| {
                     let m = m.clone();
                     async move {
                         let b = m.inner.read().await.clone().ok_or_else(not_bound)?;

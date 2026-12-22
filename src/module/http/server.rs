@@ -90,7 +90,10 @@ impl HttpRouterUserData {
 
     /// 校验路径语法与 schema、检查冲突后再登记 (axum 的 route 对非法/冲突路径直接 panic,
     /// release 下 panic = "abort" 会杀进程, 必须先拦)
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one parameter per Lua argument of the route registration API; splitting would hide the 1:1 mapping"
+    )]
     fn push(
         &mut self,
         lua: &Lua,
@@ -518,7 +521,7 @@ impl LuaUserData for HttpRouterUserData {
                       (path, handler, schema): (String, LuaFunction, Option<LuaTable>)| {
                     this.push(
                         lua,
-                        *name,
+                        name,
                         *filter,
                         &path,
                         Some(handler),
@@ -556,8 +559,8 @@ impl LuaUserData for HttpRouterUserData {
         // r:proxy(prefix, upstream): 流式反向代理 (只开 http-server 时报错指明缺的 feature)
         methods.add_method_mut(
             "proxy",
-            |lua, mut this, (prefix, upstream): (String, String)| {
-                Self::proxy(&mut this, lua, &prefix, &upstream)
+            |lua, this, (prefix, upstream): (String, String)| {
+                Self::proxy(this, lua, &prefix, &upstream)
             },
         );
         // 递归挂载 handler 文件
@@ -618,7 +621,13 @@ struct RouteCtx {
 }
 
 /// 代理路由的目标 (r:proxy / 路由表 proxy 字段); 只在同时开 http-client 时才会构造
-#[cfg_attr(not(feature = "http-client"), allow(dead_code))]
+#[cfg_attr(
+    not(feature = "http-client"),
+    allow(
+        dead_code,
+        reason = "proxy plumbing compiles under http-server alone but is only constructed and used with http-client"
+    )
+)]
 pub(super) struct ProxyTarget {
     /// 被代理的路由前缀, "" 表示整站
     pub(super) prefix: String,
@@ -627,25 +636,61 @@ pub(super) struct ProxyTarget {
 }
 
 /// 代理带回来的上游响应体流: 放在响应表的 body 上时 handle 不落内存, 边收边发
-#[cfg_attr(not(feature = "http-client"), allow(dead_code))]
+#[cfg_attr(
+    not(feature = "http-client"),
+    allow(
+        dead_code,
+        reason = "proxy plumbing compiles under http-server alone but is only constructed and used with http-client"
+    )
+)]
 pub(super) struct StreamBody(pub(super) Body);
 
 /// 双向流的对象安全别名: trait object 不能直接组合两个非自动 trait, 用空 trait + blanket impl 汇合
-#[cfg_attr(not(feature = "http-client"), allow(dead_code))]
+#[cfg_attr(
+    not(feature = "http-client"),
+    allow(
+        dead_code,
+        reason = "proxy plumbing compiles under http-server alone but is only constructed and used with http-client"
+    )
+)]
 pub(super) trait Duplex:
     tokio::io::AsyncRead + tokio::io::AsyncWrite + Send + Unpin
 {
 }
-#[cfg_attr(not(feature = "http-client"), allow(dead_code))]
+#[cfg_attr(
+    not(feature = "http-client"),
+    allow(
+        dead_code,
+        reason = "proxy plumbing compiles under http-server alone but is only constructed and used with http-client"
+    )
+)]
 impl<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Send + Unpin> Duplex for T {}
 
 /// 协议升级 (如后端的 WebSocket) 握手成功后的上游连接: handle 回 101 给客户端后, 与客户端的升级连接接成字节隧道
-#[cfg_attr(not(feature = "http-client"), allow(dead_code))]
+#[cfg_attr(
+    not(feature = "http-client"),
+    allow(
+        dead_code,
+        reason = "proxy plumbing compiles under http-server alone but is only constructed and used with http-client"
+    )
+)]
 pub(super) struct UpgradeTunnel(pub(super) Box<dyn Duplex>);
 
-#[cfg_attr(not(feature = "http-client"), allow(dead_code))]
+#[cfg_attr(
+    not(feature = "http-client"),
+    allow(
+        dead_code,
+        reason = "proxy plumbing compiles under http-server alone but is only constructed and used with http-client"
+    )
+)]
 impl LuaUserData for StreamBody {}
-#[cfg_attr(not(feature = "http-client"), allow(dead_code))]
+#[cfg_attr(
+    not(feature = "http-client"),
+    allow(
+        dead_code,
+        reason = "proxy plumbing compiles under http-server alone but is only constructed and used with http-client"
+    )
+)]
 impl LuaUserData for UpgradeTunnel {}
 
 /// 代理路由的原始请求体: handle 放入, 中间件链尾的转发步骤取走 (中间件之间按 Arc 共享)
@@ -734,7 +779,7 @@ fn ws_closed() -> LuaError {
 /// close(code?, reason?) 的默认值: 1000 + 空原因
 fn close_frame(code: Option<u16>, reason: Option<String>) -> Message {
     Message::Close(Some(CloseFrame {
-        code: code.unwrap_or(1000).into(),
+        code: code.unwrap_or(1000),
         reason: reason.unwrap_or_default().into(),
     }))
 }
@@ -759,7 +804,7 @@ impl WsConn {
         let bytes = msg_len(&msg);
         if self.queued.fetch_add(bytes, Ordering::Relaxed) + bytes > MAX_WS_QUEUE_BYTES {
             self.queued.fetch_sub(bytes, Ordering::Relaxed);
-            let _ = self.kick.send_replace(());
+            self.kick.send_replace(());
             return Err(LuaError::RuntimeError("websocket send queue full".into()));
         }
         if tx.send(msg).is_err() {
@@ -1046,22 +1091,21 @@ impl HttpModule {
             Err(e) => Err(e),
         };
         // ws 路由放行 (dispatch 回 101): 交给 axum 升级, 后续会话走 ws_session
-        if let (Some(ws), Some(up), Some(req)) = (&ctx.ws, upgrade, ws_req) {
-            if matches!(
+        if let (Some(ws), Some(up), Some(req)) = (&ctx.ws, upgrade, ws_req)
+            && matches!(
                 &result,
                 Ok(t) if t.get::<Option<u16>>("status").unwrap_or(None) == Some(101)
-            ) {
-                return Self::upgrade(ws.clone(), up, ctx.lua.clone(), req);
-            }
+            )
+        {
+            return Self::upgrade(ws.clone(), up, ctx.lua.clone(), req);
         }
         // 代理路由的协议升级 (如后端的 WebSocket): 上游握手已成功 (响应表 status = 101, body = 隧道句柄),
         // 回 101 + 上游的握手响应头, 并把两侧升级后的连接接成字节隧道
-        if ctx.proxy.is_some() {
-            if let Ok(t) = &result {
-                if t.get::<Option<u16>>("status").unwrap_or(None) == Some(101) {
-                    return Self::tunnel(&ctx.lua, &mut parts, t);
-                }
-            }
+        if ctx.proxy.is_some()
+            && let Ok(t) = &result
+            && t.get::<Option<u16>>("status").unwrap_or(None) == Some(101)
+        {
+            return Self::tunnel(&ctx.lua, &mut parts, t);
         }
         match result {
             Ok(t) => {
@@ -1145,7 +1189,7 @@ impl HttpModule {
     async fn static_response(lua: &Lua, dir: &str, req: &LuaTable) -> LuaResult<LuaTable> {
         let method: String = req.get("method")?;
         if method != "GET" && method != "HEAD" {
-            return Ok(bad_request_text(lua, 405, "method not allowed")?);
+            return bad_request_text(lua, 405, "method not allowed");
         }
         let params: LuaTable = req.get("params")?;
         let rest: Option<String> = params.get("rest")?;
@@ -1158,11 +1202,11 @@ impl HttpModule {
         }
         // 穿越防护: rest 是客户端可控的解码结果, 绝不能逃出目录 (join 对 .. / 盘符 / 反斜杠都会改写基址)
         if rel.contains('\\') || rel.contains(':') || rel.split('/').any(|seg| seg == "..") {
-            return Ok(bad_request_text(lua, 404, "not found")?);
+            return bad_request_text(lua, 404, "not found");
         }
         let bytes = match tokio::fs::read(std::path::Path::new(dir).join(&rel)).await {
             Ok(b) => b,
-            Err(_) => return Ok(bad_request_text(lua, 404, "not found")?),
+            Err(_) => return bad_request_text(lua, 404, "not found"),
         };
         let ext = std::path::Path::new(&rel)
             .extension()
@@ -1239,7 +1283,7 @@ impl HttpModule {
                     if let Some(schema) = &ctx.schema {
                         let errors = schema.apply(&ctx.lua, &req_table)?;
                         if !errors.is_empty() {
-                            return Ok(bad_request(&ctx.lua, &errors)?);
+                            return bad_request(&ctx.lua, &errors);
                         }
                     }
                     // ws 路由没有可直接调用的 handler: 放行即升级 (handle 看到 101 做 upgrade)
@@ -1250,13 +1294,13 @@ impl HttpModule {
                     }
                     // 静态路由没有 Lua handler: 链尾直接读文件回响应表 (中间件/鉴权照常生效)
                     if let Some(dir) = &ctx.static_dir {
-                        return Ok(Self::static_response(&ctx.lua, dir, &req_table).await?);
+                        return Self::static_response(&ctx.lua, dir, &req_table).await;
                     }
                     #[cfg(not(feature = "http-client"))]
                     let value = ctx
                         .handler
                         .as_ref()
-                        .expect("lua route has a handler")
+                        .ok_or_else(|| LuaError::RuntimeError("route has no handler".to_string()))?
                         .call_async::<LuaValue>((req_table.clone(),))
                         .await?;
                     #[cfg(feature = "http-client")]
@@ -1272,7 +1316,9 @@ impl HttpModule {
                         None => {
                             ctx.handler
                                 .as_ref()
-                                .expect("lua route has a handler")
+                                .ok_or_else(|| {
+                                    LuaError::RuntimeError("route has no handler".to_string())
+                                })?
                                 .call_async::<LuaValue>((req_table.clone(),))
                                 .await?
                         }
@@ -1383,7 +1429,7 @@ async fn ws_session(
                     // 冲掉 tungstenite 已排队的 Close 回复, 完成关闭握手
                     let _ = SinkExt::close(&mut socket).await;
                     close = frame
-                        .map(|f| (Some(u16::from(f.code)), Some(f.reason.to_string())))
+                        .map(|f| (Some(f.code), Some(f.reason.to_string())))
                         .unwrap_or((None, None));
                     break;
                 }
@@ -1397,7 +1443,7 @@ async fn ws_session(
             out = outbox.rx.recv() => match out {
                 Some(Message::Close(frame)) => {
                     close = match &frame {
-                        Some(f) => (Some(u16::from(f.code)), Some(f.reason.to_string())),
+                        Some(f) => (Some(f.code), Some(f.reason.to_string())),
                         None => (None, None),
                     };
                     let _ = socket.send(Message::Close(frame)).await;
@@ -1456,14 +1502,11 @@ async fn lua_route_plain(State(ctx): State<Arc<RouteCtx>>, req: Request<Body>) -
 async fn spa_route(State(st): State<Arc<ServerState>>, req: Request<Body>) -> Response<Body> {
     let get_like = req.method() == Method::GET || req.method() == Method::HEAD;
     let last = req.uri().path().rsplit('/').next().unwrap_or("");
-    if get_like && !last.contains('.') {
-        if let Some(index) = &st.spa_index {
-            return HttpModule::response(
-                200,
-                &[("content-type", "text/html; charset=utf-8")],
-                index,
-            );
-        }
+    if get_like
+        && !last.contains('.')
+        && let Some(index) = &st.spa_index
+    {
+        return HttpModule::response(200, &[("content-type", "text/html; charset=utf-8")], index);
     }
     HttpModule::response(404, &[], b"not found")
 }
@@ -1476,7 +1519,7 @@ fn parse_query(lua: &Lua, s: &str) -> LuaResult<LuaTable> {
         let v = v.into_owned();
         match t.raw_get::<LuaValue>(k.as_str())? {
             LuaValue::Nil => t.raw_set(k.as_str(), v)?,
-            LuaValue::Table(arr) => arr.raw_set(arr.raw_len() as i64 + 1, v)?,
+            LuaValue::Table(arr) => arr.raw_set(arr.raw_len() + 1, v)?,
             prev => {
                 let arr = lua.create_table()?;
                 arr.raw_set(1_i64, prev)?;
@@ -1572,10 +1615,17 @@ pub(crate) fn register(lua: &'static Lua, module: &LuaTable) -> anyhow::Result<(
 mod test {
     use super::*;
     #[cfg(feature = "http-client")]
-    use crate::module::http::client::CLIENT;
+    use crate::module::http::client::http_client;
     use crate::module::testing;
     #[cfg(feature = "http-client")]
+    use reqwest::Client;
+    #[cfg(feature = "http-client")]
     use serde_json::json;
+    #[cfg(feature = "http-client")]
+    use std::sync::LazyLock;
+
+    #[cfg(feature = "http-client")]
+    static CLIENT: LazyLock<Client> = LazyLock::new(|| http_client().unwrap());
 
     /// 每个用例独立的临时目录
     async fn temp_dir() -> std::path::PathBuf {
@@ -2058,7 +2108,7 @@ mod test {
             .unwrap();
         let v: serde_json::Value = serde_json::from_str(&res.text().await.unwrap()).unwrap();
         assert_eq!(v["errors"]["tags.1"], "must be a string");
-        RuntimeState::get(&lua).shutdown().await;
+        RuntimeState::get(lua).shutdown().await;
     }
 
     /// 无 schema 的路由也有 req.query (无 query 为空表, 重复键转数组)
@@ -2108,7 +2158,7 @@ mod test {
                 .unwrap(),
             "string|string"
         );
-        RuntimeState::get(&lua).shutdown().await;
+        RuntimeState::get(lua).shutdown().await;
     }
 
     /// 校验在中间件之后 (洋葱最内层): 短路先于校验, 中间件可改写 400 响应
@@ -2164,7 +2214,7 @@ mod test {
             .unwrap();
         assert_eq!(res.status().as_u16(), 200);
         assert_eq!(res.text().await.unwrap(), "ok");
-        RuntimeState::get(&lua).shutdown().await;
+        RuntimeState::get(lua).shutdown().await;
     }
 
     /// http.json 响应助手
@@ -2290,7 +2340,7 @@ mod test {
             let res = CLIENT.get(format!("{base}{path}")).send().await.unwrap();
             assert_eq!(res.status().as_u16(), 404, "path {path} should miss");
         }
-        RuntimeState::get(&lua).shutdown().await;
+        RuntimeState::get(lua).shutdown().await;
         tokio::fs::remove_dir_all(&dir).await.unwrap();
     }
 
@@ -2399,7 +2449,7 @@ mod test {
         let res = CLIENT.get(format!("{base}/inline")).send().await.unwrap();
         assert_eq!(res.status().as_u16(), 200);
         assert_eq!(res.text().await.unwrap(), "x");
-        RuntimeState::get(&lua).shutdown().await;
+        RuntimeState::get(lua).shutdown().await;
         tokio::fs::remove_dir_all(&dir).await.unwrap();
     }
 
@@ -2463,7 +2513,7 @@ mod test {
         assert_eq!(res.status().as_u16(), 200);
         let v: serde_json::Value = serde_json::from_str(&res.text().await.unwrap()).unwrap();
         assert_eq!(v["page"], 1);
-        RuntimeState::get(&lua).shutdown().await;
+        RuntimeState::get(lua).shutdown().await;
     }
 
     /// 发裸 HTTP 请求, 读到响应头结束 (ws 握手/短路场景用, 不依赖 http-client)
@@ -2838,7 +2888,7 @@ mod test {
             lua.globals().get::<LuaValue>("seen_body_global").unwrap(),
             LuaValue::Nil
         ));
-        RuntimeState::get(&lua).shutdown().await;
+        RuntimeState::get(lua).shutdown().await;
         tokio::fs::remove_dir_all(&dir).await.unwrap();
     }
 
@@ -2919,7 +2969,7 @@ mod test {
         );
         let res = CLIENT.get(format!("{root}/big")).send().await.unwrap();
         assert_eq!(res.bytes().await.unwrap().len(), 12 * 1024 * 1024);
-        RuntimeState::get(&lua).shutdown().await;
+        RuntimeState::get(lua).shutdown().await;
     }
 
     /// r:proxy / 路由表 proxy 字段的登记期校验: 前缀形状、上游地址、路由冲突、与 method/handler/schema 互斥
@@ -3029,7 +3079,7 @@ mod test {
         )
         .await;
         assert!(head.starts_with("HTTP/1.1 404"), "{head}");
-        RuntimeState::get(&lua).shutdown().await;
+        RuntimeState::get(lua).shutdown().await;
     }
 
     /// 只开 http-server: r:proxy 报错指明缺的 feature (不是 nil 方法)
@@ -3178,7 +3228,7 @@ mod test {
                 assert!(head.starts_with("HTTP/1.1 404"), "{target}: {head}");
             }
         }
-        RuntimeState::get(&lua).shutdown().await;
+        RuntimeState::get(lua).shutdown().await;
         tokio::fs::remove_dir_all(&dir).await.unwrap();
     }
 

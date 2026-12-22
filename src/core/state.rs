@@ -10,6 +10,10 @@ pub type ShutdownFn = Box<dyn Fn() -> Pin<Box<dyn Future<Output = ()> + Send>> +
 
 /// 进程内运行时状态: 后台任务注册表、脚本错误钩子、资源关闭回调。
 /// 存放在 Lua app_data 中, Context 与各模块按需取用 (未安装时自动创建, 便于单测独立运行)。
+#[allow(
+    missing_debug_implementations,
+    reason = "internal type, not part of any public API; ShutdownFn boxes a dyn Fn without Debug"
+)]
 pub struct RuntimeState {
     tasks: Mutex<Vec<(String, AbortHandle)>>,
     on_error: Mutex<Option<LuaFunction>>,
@@ -71,7 +75,8 @@ impl RuntimeState {
             .retain(|(i, _)| *i != id);
     }
 
-    #[cfg(test)]
+    // 仅 std/cmd 的测试调用; 其他 feature 裁剪下不编译, 否则触发 dead_code
+    #[cfg(all(test, feature = "std"))]
     pub(crate) fn shutdown_hook_count(&self) -> usize {
         self.shutdowns
             .lock()

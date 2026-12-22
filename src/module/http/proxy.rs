@@ -11,17 +11,26 @@ use mlua::prelude::*;
 use reqwest::{Client, StatusCode, redirect::Policy};
 
 use super::server::{ProxyTarget, StreamBody, UpgradeTunnel};
+use crate::core::lua_err;
 
 /// 代理专用客户端: 上游一律 HTTP/1.1 (协议升级只在 HTTP/1.1 上成立, https 上不能让 ALPN 协商成 h2);
 /// 不跟随重定向 (上游 3xx 原样回传); 不设总超时 (长连接流 / 隧道会被整体切断), 只限连接阶段
-static PROXY_CLIENT: LazyLock<Client> = LazyLock::new(|| {
+static PROXY_CLIENT: LazyLock<Result<Client, String>> = LazyLock::new(|| {
     Client::builder()
         .http1_only()
         .connect_timeout(Duration::from_secs(10))
         .redirect(Policy::none())
         .build()
-        .expect("failed to build http proxy client")
+        .map_err(|e| format!("failed to build http proxy client: {e}"))
 });
+
+/// 克隆句柄 (Client 内部是 Arc, clone 便宜); 构建失败只在首次调用时报错
+pub(super) fn proxy_client() -> anyhow::Result<Client> {
+    PROXY_CLIENT
+        .as_ref()
+        .map(Client::clone)
+        .map_err(anyhow::Error::msg)
+}
 
 /// 普通请求两个方向都不转发的逐跳头 (RFC 9110 §7.6.1)。content-length 不在其中: 两侧 body 字节完全一致, 长度照常有效。
 /// (http crate 没有 KEEP_ALIVE 常量, keep-alive 在 is_hop 里按名字判)
@@ -94,7 +103,11 @@ fn headers_table(lua: &Lua, headers: &HeaderMap) -> LuaResult<LuaTable> {
                 t.raw_set(k.as_str(), arr)?;
             }
             LuaValue::Table(arr) => arr.raw_set(arr.raw_len() + 1, v)?,
-            _ => unreachable!("header values are only ever set to a string or an array"),
+            _ => {
+                return Err(LuaError::RuntimeError(
+                    "header values are only ever set to a string or an array".to_string(),
+                ));
+            }
         }
     }
     Ok(t)
@@ -137,7 +150,7 @@ pub(super) async fn forward(
         Ok(m) => m,
         Err(_) => return gateway(lua, &format!("invalid method {method:?}")),
     };
-    let mut send = PROXY_CLIENT.request(method, url);
+    let mut send = proxy_client().map_err(lua_err)?.request(method, url);
     if let Some(h) = headers {
         for pair in h.pairs::<String, String>() {
             let (k, v) = pair?;
@@ -176,7 +189,7 @@ async fn handshake(
         Ok(m) => m,
         Err(_) => return gateway(lua, &format!("invalid method {method:?}")),
     };
-    let mut send = PROXY_CLIENT.request(method, url);
+    let mut send = proxy_client().map_err(lua_err)?.request(method, url);
     for pair in headers.pairs::<String, String>() {
         let (k, v) = pair?;
         if k != "host" && (k == "connection" || k == "upgrade" || !is_hop(&k)) {

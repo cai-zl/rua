@@ -154,7 +154,7 @@ impl LuaUserData for TcpConn {
         );
         methods.add_async_method("write", |_, this, data: LuaString| {
             let inner = this.inner.clone();
-            async move { Ok(inner.write(&*data.as_bytes()).await?) }
+            async move { Ok(inner.write(&data.as_bytes()).await?) }
         });
         methods.add_async_method("close", |_, this, _: ()| {
             let inner = this.inner.clone();

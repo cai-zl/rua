@@ -47,7 +47,7 @@ impl Base64Module {
         let bytes = engine
             .decode(s.as_bytes())
             .map_err(|e| LuaError::RuntimeError(format!("invalid base64: {e}")))?;
-        Ok(lua.create_string(&bytes)?)
+        lua.create_string(&bytes)
     }
 }
 
