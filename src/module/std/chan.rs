@@ -2,6 +2,7 @@ use mlua::prelude::*;
 use tokio::sync::Mutex;
 use tokio::sync::mpsc;
 
+use crate::core::rt_err;
 use crate::module::LuaModule;
 
 /// 有界通道: :send 满时等待, :recv 空时等待; :close 后 send 报错, recv 排空后返回 nil。
@@ -19,11 +20,7 @@ impl LuaUserData for Chan {
     fn add_methods<M: LuaUserDataMethods<Self>>(methods: &mut M) {
         methods.add_async_method("send", |_, this, v: LuaValue| {
             let tx = this.tx.clone();
-            async move {
-                tx.send(v)
-                    .await
-                    .map_err(|_| LuaError::RuntimeError("channel closed".to_string()))
-            }
+            async move { tx.send(v).await.map_err(|_| rt_err("channel closed")) }
         });
         // 接收端用 tokio Mutex: std 的 MutexGuard 不是 Send, 跨 await 会被 mlua 的 async 拒绝
         methods.add_async_method("recv", |_, this, _: ()| {
@@ -69,9 +66,7 @@ impl LuaModule for ChanModule {
             lua.create_function(|_, capacity: Option<usize>| {
                 let cap = capacity.unwrap_or(64);
                 if cap == 0 {
-                    return Err(LuaError::RuntimeError(
-                        "capacity must be greater than 0".to_string(),
-                    ));
+                    return Err(rt_err("capacity must be greater than 0"));
                 }
                 let (tx, rx) = mpsc::channel(cap);
                 let (closed_tx, closed_rx) = tokio::sync::watch::channel(false);

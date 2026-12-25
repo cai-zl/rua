@@ -9,9 +9,9 @@ use std::sync::Arc;
 use mlua::prelude::*;
 use tokio::sync::RwLock;
 
-use crate::core::lua_err;
-use crate::module::LuaModule;
+use crate::core::{lua_err, rt_err};
 use crate::module::mq::mqtt::{self, MqttInitArgs, MqttState};
+use crate::module::{LuaModule, app_state, expect_module};
 
 /// mq 当前绑定的后端 (持有 Arc, 克隆即释放 mq 锁; 之后才取后端状态锁, 两锁不嵌套)
 #[derive(Clone)]
@@ -84,7 +84,7 @@ impl Backend {
 }
 
 fn not_bound() -> LuaError {
-    LuaError::RuntimeError("mq not bound: mq.use(require('mqtt'))".into())
+    rt_err("mq not bound: mq.use(require('mqtt'))")
 }
 
 /// 与具体消息中间件无关的入口: mq.use(mqtt) 绑定后,
@@ -109,8 +109,8 @@ impl LuaModule for MqModule {
             lua.create_async_function(move |lua, module_arg: LuaTable| {
                 let m = m.clone();
                 async move {
-                    mqtt::expect_module(&lua, &module_arg)?;
-                    let state = mqtt::state(&lua)?;
+                    expect_module(&lua, &module_arg, "mq", "mqtt")?;
+                    let state = app_state::<MqttState>(&lua, "mqtt")?;
                     *m.inner.write().await = Some(Backend::Mqtt(state));
                     Ok(())
                 }

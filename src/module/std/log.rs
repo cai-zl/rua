@@ -8,6 +8,7 @@ use colored::{ColoredString, Colorize};
 use mlua::prelude::*;
 
 use crate::module::LuaModule;
+use crate::module::std::time::{DEFAULT_FMT, check_fmt};
 
 pub struct LogModule;
 
@@ -34,8 +35,6 @@ static LEVEL: AtomicU8 = AtomicU8::new(0);
 /// 文件 sink, 未设置时为 None
 static FILE: Mutex<Option<File>> = Mutex::new(None);
 
-/// 默认时间格式 (chrono strftime), 与 time.now() 一致
-const DEFAULT_TIME_FORMAT: &str = "%Y-%m-%d %H:%M:%S";
 /// 自定义时间格式, None 即默认
 static TIME_FORMAT: RwLock<Option<String>> = RwLock::new(None);
 
@@ -129,7 +128,7 @@ impl LogModule {
         let msg = args.iter().map(value_text).collect::<Vec<_>>().join(" ");
         let fmt = TIME_FORMAT.read().unwrap_or_else(PoisonError::into_inner);
         // chrono 每次调用读取本地时区, 多线程进程下可靠; time 库在 Linux 多线程会失败并静默退回 UTC
-        let ts = Local::now().format(fmt.as_deref().unwrap_or(DEFAULT_TIME_FORMAT));
+        let ts = Local::now().format(fmt.as_deref().unwrap_or(DEFAULT_FMT));
         let scope = scope.map(|s| format!(" [{s}]")).unwrap_or_default();
         println!("[{ts} {}]{scope} {msg}", level.color());
         write_file(&format!("[{ts} {}]{scope} {msg}\n", level.name()));
@@ -148,13 +147,7 @@ impl LogModule {
     fn set_time_format(_lua: &Lua, fmt: Option<String>) -> LuaResult<()> {
         let fmt = match fmt {
             Some(fmt) => {
-                if chrono::format::StrftimeItems::new(&fmt)
-                    .any(|item| matches!(item, chrono::format::Item::Error))
-                {
-                    return Err(LuaError::RuntimeError(format!(
-                        "invalid time format `{fmt}`"
-                    )));
-                }
+                check_fmt(&fmt)?;
                 Some(fmt)
             }
             None => None,

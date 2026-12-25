@@ -107,6 +107,41 @@ module_list! {
     ws::ws::WsModule => "ws",
 }
 
+#[cfg(any(feature = "redis", feature = "mq"))]
+use mlua::prelude::LuaResult;
+
+/// facade.use 的入参校验: 必须是 require(backend) 返回的那个模块 table (package.loaded[backend])
+#[cfg(any(feature = "redis", feature = "mq"))]
+pub(crate) fn expect_module(
+    lua: &Lua,
+    module: &LuaTable,
+    facade: &str,
+    backend: &str,
+) -> LuaResult<()> {
+    let loaded = lua
+        .globals()
+        .get::<LuaTable>("package")?
+        .get::<LuaTable>("loaded")?
+        .get::<LuaTable>(backend);
+    match loaded {
+        Ok(t) if t.to_pointer() == module.to_pointer() => Ok(()),
+        _ => Err(crate::core::rt_err(format!(
+            "{facade}.use expects the {backend} module: require('{backend}')"
+        ))),
+    }
+}
+
+/// 后端模块放进 app_data 的共享状态; 模块未注册 (项目模式未声明 dep) 时报错
+#[cfg(any(feature = "redis", feature = "mq"))]
+pub(crate) fn app_state<S: Clone + Send + Sync + 'static>(
+    lua: &Lua,
+    backend: &str,
+) -> LuaResult<S> {
+    lua.app_data_ref::<S>()
+        .map(|s| s.clone())
+        .ok_or_else(|| crate::core::rt_err(format!("{backend} module not loaded")))
+}
+
 /// 依次注册全部内置模块, 任一失败则返回带模块名的错误
 pub fn register_module(lua: &'static Lua) -> anyhow::Result<()> {
     for (name, registry) in BUILTIN {

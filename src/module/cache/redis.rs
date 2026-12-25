@@ -7,8 +7,8 @@ use redis::aio::ConnectionManager;
 use redis::{AsyncCommands, SetExpiry, SetOptions};
 use tokio::sync::RwLock;
 
-use crate::core::lua_err;
 use crate::core::state::RuntimeState;
+use crate::core::{lua_err, rt_err};
 use crate::module::LuaModule;
 use crate::module::cache::cache::check_ttl;
 
@@ -23,7 +23,7 @@ pub(crate) struct RedisConn {
 }
 
 fn rt(e: redis::RedisError) -> LuaError {
-    LuaError::RuntimeError(e.to_string())
+    rt_err(e)
 }
 
 /// 值按 JSON 存: table/number/string/bool 都能往返; 函数/userdata 序列化失败
@@ -145,7 +145,7 @@ pub(crate) async fn conn(inner: &RedisState) -> LuaResult<RedisConn> {
         .read()
         .await
         .clone()
-        .ok_or_else(|| LuaError::RuntimeError("redis not connected".to_string()))
+        .ok_or_else(|| rt_err("redis not connected"))
 }
 
 /// 建立连接 (重复 connect 直接替换旧连接); redis 模块与 cache 门面共用
@@ -176,29 +176,7 @@ pub(crate) async fn op_close(inner: &RedisState) -> LuaResult<()> {
         .await
         .take()
         .map(|_| ())
-        .ok_or_else(|| LuaError::RuntimeError("redis not connected".to_string()))
-}
-
-/// cache.use 的入参校验: 必须是 require("redis") 返回的那个模块 table (package.loaded.redis)
-pub(crate) fn expect_module(lua: &Lua, module: &LuaTable) -> LuaResult<()> {
-    let loaded = lua
-        .globals()
-        .get::<LuaTable>("package")?
-        .get::<LuaTable>("loaded")?
-        .get::<LuaTable>("redis");
-    match loaded {
-        Ok(t) if t.to_pointer() == module.to_pointer() => Ok(()),
-        _ => Err(LuaError::RuntimeError(
-            "cache.use expects the redis module: require('redis')".to_string(),
-        )),
-    }
-}
-
-/// redis 模块的共享状态; 模块未注册 (项目模式未声明 dep) 时报错
-pub(crate) fn state(lua: &Lua) -> LuaResult<RedisState> {
-    lua.app_data_ref::<RedisState>()
-        .map(|s| s.clone())
-        .ok_or_else(|| LuaError::RuntimeError("redis module not loaded".to_string()))
+        .ok_or_else(|| rt_err("redis not connected"))
 }
 
 impl LuaModule for RedisModule {

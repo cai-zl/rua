@@ -31,9 +31,10 @@ use tokio::sync::{mpsc, watch};
 use tower_http::services::ServeDir;
 
 use super::http::HttpModule;
+use super::resp_table;
 use super::validate::{Schema, bad_request};
-use crate::core::lua_err;
 use crate::core::state::RuntimeState;
+use crate::core::{lua_err, parse_query, rt_err};
 
 /// serve 的请求体上限, 超限直接 413
 const MAX_REQUEST_BYTES: usize = 10 * 1024 * 1024;
@@ -63,7 +64,7 @@ struct Route {
     /// Lua handler (ws / 代理路由为 None: 前者直接升级, 后者由链尾的转发步骤接管)
     handler: Option<LuaFunction>,
     schema: Option<Arc<Schema>>,
-    /// ws 路由的回调表; handler 字段存 on_message 克隆但不参与分发 (dispatch 对 ws 路由直接回 101)
+    /// ws 路由的回调表 (on_message 从这里取); dispatch 对 ws 路由直接回 101, handler 保持 None
     ws: Option<Arc<WsHandlers>>,
     /// 代理目标 (非代理路由为 None)
     proxy: Option<Arc<ProxyTarget>>,
@@ -189,8 +190,8 @@ impl HttpRouterUserData {
         #[cfg(not(feature = "http-client"))]
         {
             let _ = (this, lua, prefix, upstream);
-            Err(LuaError::RuntimeError(
-                "r:proxy needs the http-client feature; rebuild with --features http-client".into(),
+            Err(rt_err(
+                "r:proxy needs the http-client feature; rebuild with --features http-client",
             ))
         }
         #[cfg(feature = "http-client")]
@@ -270,9 +271,7 @@ impl HttpRouterUserData {
         for pair in route.pairs::<LuaValue, LuaValue>() {
             let (key, value) = pair?;
             let LuaValue::String(ks) = &key else {
-                return Err(LuaError::RuntimeError(
-                    "route table keys must be strings".into(),
-                ));
+                return Err(rt_err("route table keys must be strings"));
             };
             let key = ks.to_str()?.to_string();
             match key.as_str() {
@@ -343,9 +342,8 @@ impl HttpRouterUserData {
             }
         }
         if let Some(dir) = static_dir {
-            let path = path.ok_or_else(|| {
-                LuaError::RuntimeError("route table with 'static' must have a 'path' string".into())
-            })?;
+            let path =
+                path.ok_or_else(|| rt_err("route table with 'static' must have a 'path' string"))?;
             if method.is_some()
                 || handler.is_some()
                 || params.is_some()
@@ -353,24 +351,23 @@ impl HttpRouterUserData {
                 || body.is_some()
                 || proxy_upstream.is_some()
             {
-                return Err(LuaError::RuntimeError(
-                    "route table with 'static' takes only path and static (use one file per route kind)".into(),
+                return Err(rt_err(
+                    "route table with 'static' takes only path and static (use one file per route kind)",
                 ));
             }
             return Self::static_route(self, lua, &path, &dir);
         }
         if let Some(upstream) = proxy_upstream {
-            let path = path.ok_or_else(|| {
-                LuaError::RuntimeError("route table with 'proxy' must have a 'path' string".into())
-            })?;
+            let path =
+                path.ok_or_else(|| rt_err("route table with 'proxy' must have a 'path' string"))?;
             if method.is_some()
                 || handler.is_some()
                 || params.is_some()
                 || query.is_some()
                 || body.is_some()
             {
-                return Err(LuaError::RuntimeError(
-                    "route table with 'proxy' takes only path and proxy (all methods are forwarded)".into(),
+                return Err(rt_err(
+                    "route table with 'proxy' takes only path and proxy (all methods are forwarded)",
                 ));
             }
             return Self::proxy(self, lua, &path, &upstream);
@@ -385,14 +382,9 @@ impl HttpRouterUserData {
                     "unknown method '{name}'; available: get, post, put, patch, delete, head, all"
                 ))
             })?;
-        let path = path.ok_or_else(|| {
-            LuaError::RuntimeError("route table must have a 'path' string, got nil".to_string())
-        })?;
-        let handler = handler.ok_or_else(|| {
-            LuaError::RuntimeError(
-                "route table must have a 'handler' function, got nil".to_string(),
-            )
-        })?;
+        let path = path.ok_or_else(|| rt_err("route table must have a 'path' string, got nil"))?;
+        let handler =
+            handler.ok_or_else(|| rt_err("route table must have a 'handler' function, got nil"))?;
         let schema = if params.is_some() || query.is_some() || body.is_some() {
             let st = lua.create_table()?;
             if let Some(t) = params {
@@ -547,7 +539,7 @@ impl LuaUserData for HttpRouterUserData {
                 "ws",
                 Some(MethodFilter::GET),
                 &path,
-                Some(h.on_message.clone()),
+                None,
                 None,
                 Some(Arc::new(h)),
                 None,
@@ -620,7 +612,9 @@ struct RouteCtx {
     static_dir: Option<Arc<String>>,
 }
 
-/// 代理路由的目标 (r:proxy / 路由表 proxy 字段); 只在同时开 http-client 时才会构造
+/// 代理专用类型 (ProxyTarget / StreamBody / Duplex + blanket impl / UpgradeTunnel /
+/// 两个空 LuaUserData impl): 只在同时开 http-client 时才会构造, 单开 http-server 时整体 dead;
+/// 项与字段可见性 pub(in crate::module::http) (等价于原 server.rs 里的 pub(super))
 #[cfg_attr(
     not(feature = "http-client"),
     allow(
@@ -628,70 +622,36 @@ struct RouteCtx {
         reason = "proxy plumbing compiles under http-server alone but is only constructed and used with http-client"
     )
 )]
-pub(super) struct ProxyTarget {
-    /// 被代理的路由前缀, "" 表示整站
-    pub(super) prefix: String,
-    /// 上游基地址 (已去末尾 /, 无 query/fragment), 请求路径剥掉 prefix 后直接拼在后面
-    pub(super) upstream: String,
+pub(super) mod proxy_types {
+    use axum::body::Body;
+    use mlua::prelude::*;
+
+    /// 代理路由的目标 (r:proxy / 路由表 proxy 字段); 只在同时开 http-client 时才会构造
+    pub(in crate::module::http) struct ProxyTarget {
+        /// 被代理的路由前缀, "" 表示整站
+        pub(in crate::module::http) prefix: String,
+        /// 上游基地址 (已去末尾 /, 无 query/fragment), 请求路径剥掉 prefix 后直接拼在后面
+        pub(in crate::module::http) upstream: String,
+    }
+
+    /// 代理带回来的上游响应体流: 放在响应表的 body 上时 handle 不落内存, 边收边发
+    pub(in crate::module::http) struct StreamBody(pub(in crate::module::http) Body);
+
+    /// 双向流的对象安全别名: trait object 不能直接组合两个非自动 trait, 用空 trait + blanket impl 汇合
+    pub(in crate::module::http) trait Duplex:
+        tokio::io::AsyncRead + tokio::io::AsyncWrite + Send + Unpin
+    {
+    }
+    impl<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Send + Unpin> Duplex for T {}
+
+    /// 协议升级 (如后端的 WebSocket) 握手成功后的上游连接: handle 回 101 给客户端后, 与客户端的升级连接接成字节隧道
+    pub(in crate::module::http) struct UpgradeTunnel(pub(in crate::module::http) Box<dyn Duplex>);
+
+    impl LuaUserData for StreamBody {}
+    impl LuaUserData for UpgradeTunnel {}
 }
 
-/// 代理带回来的上游响应体流: 放在响应表的 body 上时 handle 不落内存, 边收边发
-#[cfg_attr(
-    not(feature = "http-client"),
-    allow(
-        dead_code,
-        reason = "proxy plumbing compiles under http-server alone but is only constructed and used with http-client"
-    )
-)]
-pub(super) struct StreamBody(pub(super) Body);
-
-/// 双向流的对象安全别名: trait object 不能直接组合两个非自动 trait, 用空 trait + blanket impl 汇合
-#[cfg_attr(
-    not(feature = "http-client"),
-    allow(
-        dead_code,
-        reason = "proxy plumbing compiles under http-server alone but is only constructed and used with http-client"
-    )
-)]
-pub(super) trait Duplex:
-    tokio::io::AsyncRead + tokio::io::AsyncWrite + Send + Unpin
-{
-}
-#[cfg_attr(
-    not(feature = "http-client"),
-    allow(
-        dead_code,
-        reason = "proxy plumbing compiles under http-server alone but is only constructed and used with http-client"
-    )
-)]
-impl<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Send + Unpin> Duplex for T {}
-
-/// 协议升级 (如后端的 WebSocket) 握手成功后的上游连接: handle 回 101 给客户端后, 与客户端的升级连接接成字节隧道
-#[cfg_attr(
-    not(feature = "http-client"),
-    allow(
-        dead_code,
-        reason = "proxy plumbing compiles under http-server alone but is only constructed and used with http-client"
-    )
-)]
-pub(super) struct UpgradeTunnel(pub(super) Box<dyn Duplex>);
-
-#[cfg_attr(
-    not(feature = "http-client"),
-    allow(
-        dead_code,
-        reason = "proxy plumbing compiles under http-server alone but is only constructed and used with http-client"
-    )
-)]
-impl LuaUserData for StreamBody {}
-#[cfg_attr(
-    not(feature = "http-client"),
-    allow(
-        dead_code,
-        reason = "proxy plumbing compiles under http-server alone but is only constructed and used with http-client"
-    )
-)]
-impl LuaUserData for UpgradeTunnel {}
+use self::proxy_types::{ProxyTarget, StreamBody, UpgradeTunnel};
 
 /// 代理路由的原始请求体: handle 放入, 中间件链尾的转发步骤取走 (中间件之间按 Arc 共享)
 type BodySlot = Arc<Mutex<Option<Body>>>;
@@ -773,7 +733,7 @@ struct WsOutbox {
 }
 
 fn ws_closed() -> LuaError {
-    LuaError::RuntimeError("websocket closed".into())
+    rt_err("websocket closed")
 }
 
 /// close(code?, reason?) 的默认值: 1000 + 空原因
@@ -805,7 +765,7 @@ impl WsConn {
         if self.queued.fetch_add(bytes, Ordering::Relaxed) + bytes > MAX_WS_QUEUE_BYTES {
             self.queued.fetch_sub(bytes, Ordering::Relaxed);
             self.kick.send_replace(());
-            return Err(LuaError::RuntimeError("websocket send queue full".into()));
+            return Err(rt_err("websocket send queue full"));
         }
         if tx.send(msg).is_err() {
             self.queued.fetch_sub(bytes, Ordering::Relaxed);
@@ -821,9 +781,8 @@ impl WsConn {
             _ => Message::Text(
                 data.to_str()
                     .map_err(|_| {
-                        LuaError::RuntimeError(
-                            "ws send: text must be valid utf-8, pass binary = true for raw bytes"
-                                .into(),
+                        rt_err(
+                            "ws send: text must be valid utf-8, pass binary = true for raw bytes",
                         )
                     })?
                     .to_string()
@@ -881,9 +840,8 @@ impl HttpModule {
             }
             Some(LuaValue::Table(t)) => {
                 if third.is_some() {
-                    return Err(LuaError::RuntimeError(
-                        "http.serve: handler must be a function or http.router() when opts is the third argument"
-                            .into(),
+                    return Err(rt_err(
+                        "http.serve: handler must be a function or http.router() when opts is the third argument",
                     ));
                 }
                 opts = Some(t);
@@ -904,9 +862,7 @@ impl HttpModule {
             None => (None, true),
         };
         if routes.is_empty() && catch_all.is_none() && html_dir.is_none() {
-            return Err(LuaError::RuntimeError(
-                "http.serve: needs a router, a handler or html".into(),
-            ));
+            return Err(rt_err("http.serve: needs a router, a handler or html"));
         }
         let mut spa_index = None;
         if let Some(dir) = &html_dir {
@@ -1212,18 +1168,12 @@ impl HttpModule {
             .extension()
             .and_then(|e| e.to_str())
             .unwrap_or("");
-        let t = lua.create_table()?;
-        t.raw_set("status", 200)?;
-        let headers = lua.create_table()?;
-        headers.raw_set("content-type", content_type(ext))?;
-        t.raw_set("headers", headers)?;
         let body = if method == "HEAD" {
             lua.create_string(b"")?
         } else {
             lua.create_string(&bytes)?
         };
-        t.raw_set("body", body)?;
-        Ok(t)
+        resp_table(lua, 200, &[("content-type", content_type(ext))], body)
     }
 
     /// 回 101 并启动字节隧道: 上游连接来自响应表的 body (UpgradeTunnel),
@@ -1234,9 +1184,10 @@ impl HttpModule {
             let upstream = body.take::<UpgradeTunnel>()?.0;
             let builder =
                 Self::apply_headers(Response::builder().status(101), &Self::response_headers(t)?)?;
-            let on_upgrade = parts.extensions.remove::<OnUpgrade>().ok_or_else(|| {
-                LuaError::RuntimeError("proxy upgrade: client connection is not upgradable".into())
-            })?;
+            let on_upgrade = parts
+                .extensions
+                .remove::<OnUpgrade>()
+                .ok_or_else(|| rt_err("proxy upgrade: client connection is not upgradable"))?;
             Ok((builder, upstream, on_upgrade))
         })();
         let (builder, mut upstream, on_upgrade) = match setup {
@@ -1300,7 +1251,7 @@ impl HttpModule {
                     let value = ctx
                         .handler
                         .as_ref()
-                        .ok_or_else(|| LuaError::RuntimeError("route has no handler".to_string()))?
+                        .ok_or_else(|| rt_err("route has no handler"))?
                         .call_async::<LuaValue>((req_table.clone(),))
                         .await?;
                     #[cfg(feature = "http-client")]
@@ -1316,9 +1267,7 @@ impl HttpModule {
                         None => {
                             ctx.handler
                                 .as_ref()
-                                .ok_or_else(|| {
-                                    LuaError::RuntimeError("route has no handler".to_string())
-                                })?
+                                .ok_or_else(|| rt_err("route has no handler"))?
                                 .call_async::<LuaValue>((req_table.clone(),))
                                 .await?
                         }
@@ -1511,32 +1460,9 @@ async fn spa_route(State(st): State<Arc<ServerState>>, req: Request<Body>) -> Re
     HttpModule::response(404, &[], b"not found")
 }
 
-/// form 编码 query -> table; 重复键合并为数组 (与 std/uri.rs::parse_query 同语义)
-fn parse_query(lua: &Lua, s: &str) -> LuaResult<LuaTable> {
-    let t = lua.create_table()?;
-    for (k, v) in form_urlencoded::parse(s.as_bytes()) {
-        let k = k.into_owned();
-        let v = v.into_owned();
-        match t.raw_get::<LuaValue>(k.as_str())? {
-            LuaValue::Nil => t.raw_set(k.as_str(), v)?,
-            LuaValue::Table(arr) => arr.raw_set(arr.raw_len() + 1, v)?,
-            prev => {
-                let arr = lua.create_table()?;
-                arr.raw_set(1_i64, prev)?;
-                arr.raw_set(2_i64, v)?;
-                t.raw_set(k.as_str(), arr)?;
-            }
-        }
-    }
-    Ok(t)
-}
-
 /// 静态路由的小响应表 (405/404): 纯文本体
 fn bad_request_text(lua: &Lua, status: u16, body: &str) -> LuaResult<LuaTable> {
-    let t = lua.create_table()?;
-    t.raw_set("status", status)?;
-    t.raw_set("body", body)?;
-    Ok(t)
+    resp_table(lua, status, &[], body)
 }
 
 /// 静态文件的 content-type (按扩展名; 不认识的回 octet-stream)

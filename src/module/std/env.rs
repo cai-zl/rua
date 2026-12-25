@@ -1,5 +1,6 @@
 use mlua::prelude::*;
 
+use crate::core::rt_err;
 use crate::module::LuaModule;
 
 pub struct EnvModule;
@@ -16,9 +17,8 @@ impl EnvModule {
     fn set(_: &Lua, (name, value): (String, String)) -> LuaResult<()> {
         // std::env::set_var 遇到非法 key/value 会 panic (release 下 panic=abort 直接退出进程), 先校验
         if name.is_empty() || name.contains(['=', '\0']) || value.contains('\0') {
-            return Err(LuaError::RuntimeError(
-                "environment variable name must be non-empty and must not contain '=' or NUL, value must not contain NUL"
-                    .to_string(),
+            return Err(rt_err(
+                "environment variable name must be non-empty and must not contain '=' or NUL, value must not contain NUL",
             ));
         }
         // shortcut: std::env::set_var 与并发 getenv 在多线程进程(Linux)下是 UB;

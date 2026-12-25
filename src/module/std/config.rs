@@ -3,6 +3,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use config::{Config, File, FileFormat};
 use mlua::prelude::*;
 
+use crate::core::rt_err;
 use crate::module::LuaModule;
 
 /// 当前配置 (config.load 替换, config.get 读取)
@@ -82,9 +83,9 @@ impl ConfigModule {
     ) -> LuaResult<LuaValue> {
         // 先 clone 出 table 再释放锁, 后续取值不持锁
         let current = state.lock().unwrap_or_else(PoisonError::into_inner).clone();
-        let mut cur = LuaValue::Table(current.ok_or_else(|| {
-            LuaError::RuntimeError("no config loaded; call config.load(path) first".to_string())
-        })?);
+        let mut cur = LuaValue::Table(
+            current.ok_or_else(|| rt_err("no config loaded; call config.load(path) first"))?,
+        );
         for part in key.split('.') {
             let LuaValue::Table(t) = cur else {
                 return Ok(default.unwrap_or(LuaValue::Nil));

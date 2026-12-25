@@ -1,41 +1,27 @@
 use hmac::Mac as _;
 use mlua::prelude::*;
-use sha2::Digest as _;
 
+use crate::core::rt_err;
 use crate::module::LuaModule;
 
 pub struct HashModule;
 
+/// 同形的 HMAC 十六进制输出 (泛型 HMAC 在 digest 0.10 上的 Core 约束链过长, 两站点用宏)
+macro_rules! hmac_hex {
+    ($mac:ty) => {
+        |_: &Lua, (key, s): (LuaString, LuaString)| {
+            let mut mac = hmac::Hmac::<$mac>::new_from_slice(&key.as_bytes())
+                .map_err(|_| rt_err("hmac rejected the key"))?;
+            mac.update(&s.as_bytes());
+            Ok(hex::encode(mac.finalize().into_bytes()))
+        }
+    };
+}
+
 impl HashModule {
-    /// 小写十六进制输出; 入参二进制安全
-    fn md5(_: &Lua, s: LuaString) -> LuaResult<String> {
-        Ok(hex::encode(md5::Md5::digest(s.as_bytes())))
-    }
-
-    fn sha1(_: &Lua, s: LuaString) -> LuaResult<String> {
-        Ok(hex::encode(sha1::Sha1::digest(s.as_bytes())))
-    }
-
-    fn sha256(_: &Lua, s: LuaString) -> LuaResult<String> {
-        Ok(hex::encode(sha2::Sha256::digest(s.as_bytes())))
-    }
-
-    fn sha512(_: &Lua, s: LuaString) -> LuaResult<String> {
-        Ok(hex::encode(sha2::Sha512::digest(s.as_bytes())))
-    }
-
-    fn hmac_sha1(_: &Lua, (key, s): (LuaString, LuaString)) -> LuaResult<String> {
-        let mut mac = hmac::Hmac::<sha1::Sha1>::new_from_slice(&key.as_bytes())
-            .map_err(|_| LuaError::RuntimeError("hmac rejected the key".to_string()))?;
-        mac.update(&s.as_bytes());
-        Ok(hex::encode(mac.finalize().into_bytes()))
-    }
-
-    fn hmac_sha256(_: &Lua, (key, s): (LuaString, LuaString)) -> LuaResult<String> {
-        let mut mac = hmac::Hmac::<sha2::Sha256>::new_from_slice(&key.as_bytes())
-            .map_err(|_| LuaError::RuntimeError("hmac rejected the key".to_string()))?;
-        mac.update(&s.as_bytes());
-        Ok(hex::encode(mac.finalize().into_bytes()))
+    /// 小写十六进制输出; 入参二进制安全 (md-5/sha1/sha2 共用 digest::Digest)
+    fn digest_hex<D: sha2::Digest>(s: LuaString) -> LuaResult<String> {
+        Ok(hex::encode(D::digest(s.as_bytes())))
     }
 }
 
@@ -44,12 +30,24 @@ impl LuaModule for HashModule {
 
     fn registry(lua: &'static Lua) -> anyhow::Result<()> {
         let module = lua.create_table()?;
-        module.set("md5", lua.create_function(Self::md5)?)?;
-        module.set("sha1", lua.create_function(Self::sha1)?)?;
-        module.set("sha256", lua.create_function(Self::sha256)?)?;
-        module.set("sha512", lua.create_function(Self::sha512)?)?;
-        module.set("hmac_sha1", lua.create_function(Self::hmac_sha1)?)?;
-        module.set("hmac_sha256", lua.create_function(Self::hmac_sha256)?)?;
+        module.set(
+            "md5",
+            lua.create_function(|_, s: LuaString| Self::digest_hex::<md5::Md5>(s))?,
+        )?;
+        module.set(
+            "sha1",
+            lua.create_function(|_, s: LuaString| Self::digest_hex::<sha1::Sha1>(s))?,
+        )?;
+        module.set(
+            "sha256",
+            lua.create_function(|_, s: LuaString| Self::digest_hex::<sha2::Sha256>(s))?,
+        )?;
+        module.set(
+            "sha512",
+            lua.create_function(|_, s: LuaString| Self::digest_hex::<sha2::Sha512>(s))?,
+        )?;
+        module.set("hmac_sha1", lua.create_function(hmac_hex!(sha1::Sha1))?)?;
+        module.set("hmac_sha256", lua.create_function(hmac_hex!(sha2::Sha256))?)?;
         lua.register_module(Self::NAME, module)?;
         Ok(())
     }

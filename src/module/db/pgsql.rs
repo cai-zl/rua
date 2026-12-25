@@ -7,34 +7,42 @@ use sqlx::query::Query;
 use sqlx::{Column, Postgres, Row, TypeInfo};
 use tokio::sync::RwLock;
 
+use super::{set_fallback, set_map, set_opt};
 use crate::module::LuaModule;
 use crate::module::db::db::{self, DbState, Driver};
 
 pub struct PgsqlModule;
 
-/// 单个 Lua 值绑定到查询; sqlx 的 Encode/Type 按驱动实现, 无法跨驱动泛型
-/// 整数在 i32 范围内绑成 INT4 (INT4 参数可隐式提升到 INT8, 反之不行)
-pub(crate) fn bind_one<'q>(
-    q: Query<'q, Postgres, <Postgres as sqlx::Database>::Arguments<'q>>,
-    v: LuaValue,
-) -> anyhow::Result<Query<'q, Postgres, <Postgres as sqlx::Database>::Arguments<'q>>> {
-    match v {
-        LuaValue::Nil => Ok(q.bind(Option::<String>::None)),
-        LuaValue::Boolean(b) => Ok(q.bind(b)),
-        LuaValue::Integer(i) => Ok(match i32::try_from(i) {
-            Ok(i) => q.bind(i),
-            Err(_) => q.bind(i),
-        }),
-        LuaValue::Number(n) => Ok(q.bind(n)),
-        LuaValue::String(s) => Ok(q.bind(s.to_str()?.to_string())),
-        _ => Err(anyhow::anyhow!(
-            "unsupported parameter type for pgsql binding"
-        )),
-    }
-}
-
 impl Driver for Postgres {
     const NAME: &'static str = "pgsql";
+
+    /// 单个 Lua 值绑定到查询; sqlx 的 Encode/Type 按驱动实现
+    /// 整数在 i32 范围内绑成 INT4 (INT4 参数可隐式提升到 INT8, 反之不行)
+    fn bind_one<'q>(
+        q: Query<'q, Postgres, <Postgres as sqlx::Database>::Arguments<'q>>,
+        v: LuaValue,
+    ) -> anyhow::Result<Query<'q, Postgres, <Postgres as sqlx::Database>::Arguments<'q>>>
+    where
+        Option<String>: sqlx::Encode<'q, Postgres> + sqlx::Type<Postgres>,
+        bool: sqlx::Encode<'q, Postgres> + sqlx::Type<Postgres>,
+        f64: sqlx::Encode<'q, Postgres> + sqlx::Type<Postgres>,
+        i64: sqlx::Encode<'q, Postgres> + sqlx::Type<Postgres>,
+        String: sqlx::Encode<'q, Postgres> + sqlx::Type<Postgres>,
+    {
+        match v {
+            LuaValue::Nil => Ok(q.bind(Option::<String>::None)),
+            LuaValue::Boolean(b) => Ok(q.bind(b)),
+            LuaValue::Integer(i) => Ok(match i32::try_from(i) {
+                Ok(i) => q.bind(i),
+                Err(_) => q.bind(i),
+            }),
+            LuaValue::Number(n) => Ok(q.bind(n)),
+            LuaValue::String(s) => Ok(q.bind(s.to_str()?.to_string())),
+            _ => Err(anyhow::anyhow!(
+                "unsupported parameter type for pgsql binding"
+            )),
+        }
+    }
 
     async fn fetch_all(
         conn: &mut Self::Connection,
@@ -43,7 +51,7 @@ impl Driver for Postgres {
     ) -> anyhow::Result<Vec<PgRow>> {
         let mut q = sqlx::query::<Postgres>(sql);
         for p in params {
-            q = bind_one(q, p)?;
+            q = Self::bind_one(q, p)?;
         }
         Ok(q.fetch_all(&mut *conn).await?)
     }
@@ -55,7 +63,7 @@ impl Driver for Postgres {
     ) -> anyhow::Result<PgQueryResult> {
         let mut q = sqlx::query::<Postgres>(sql);
         for p in params {
-            q = bind_one(q, p)?;
+            q = Self::bind_one(q, p)?;
         }
         Ok(q.execute(&mut *conn).await?)
     }
@@ -88,97 +96,45 @@ impl Driver for Postgres {
         for c in row.columns().iter() {
             let cn = c.name();
             match c.type_info().name() {
-                "BOOL" => {
-                    let v = row.try_get::<Option<bool>, _>(cn)?;
-                    res.set(cn, v)?;
-                }
-                "INT2" => {
-                    let v = row.try_get::<Option<i16>, _>(cn)?;
-                    res.set(cn, v)?;
-                }
-                "INT4" => {
-                    let v = row.try_get::<Option<i32>, _>(cn)?;
-                    res.set(cn, v)?;
-                }
-                "INT8" => {
-                    let v = row.try_get::<Option<i64>, _>(cn)?;
-                    res.set(cn, v)?;
-                }
-                "FLOAT4" => {
-                    let v = row.try_get::<Option<f32>, _>(cn)?;
-                    res.set(cn, v)?;
-                }
-                "FLOAT8" => {
-                    let v = row.try_get::<Option<f64>, _>(cn)?;
-                    res.set(cn, v)?;
-                }
+                "BOOL" => set_opt!(row, res, cn, bool),
+                "INT2" => set_opt!(row, res, cn, i16),
+                "INT4" => set_opt!(row, res, cn, i32),
+                "INT8" => set_opt!(row, res, cn, i64),
+                "FLOAT4" => set_opt!(row, res, cn, f32),
+                "FLOAT8" => set_opt!(row, res, cn, f64),
                 "NUMERIC" => {
                     // 精确小数按字符串返回避免 f64 精度丢失, 同 mysql DECIMAL
-                    let v = row.try_get::<Option<rust_decimal::Decimal>, _>(cn)?;
-                    if let Some(v) = v {
-                        res.set(cn, v.to_string())?;
-                    }
+                    set_map!(row, res, cn, rust_decimal::Decimal, |v| v.to_string())
                 }
                 "JSON" | "JSONB" => {
+                    // 手写: 解包 Json 后 lua.to_value 转 Lua 值, 闭包返回 LuaResult, set_map! 装不下
                     let v = row.try_get::<Option<sqlx::types::Json<serde_json::Value>>, _>(cn)?;
                     if let Some(sqlx::types::Json(v)) = v {
                         res.set(cn, lua.to_value(&v)?)?;
                     }
                 }
-                "UUID" => {
-                    let v = row.try_get::<Option<uuid::Uuid>, _>(cn)?;
-                    if let Some(v) = v {
-                        res.set(cn, v.to_string())?;
-                    }
-                }
-                "BYTEA" => {
-                    let v = row.try_get::<Option<Vec<u8>>, _>(cn)?;
-                    res.set(cn, v)?;
-                }
-                "TIMESTAMP" => {
-                    let v = row.try_get::<Option<NaiveDateTime>, _>(cn)?;
-                    if let Some(v) = v {
-                        res.set(cn, v.format("%Y-%m-%d %H:%M:%S").to_string())?;
-                    }
-                }
-                "TIMESTAMPTZ" => {
-                    let v = row.try_get::<Option<DateTime<Utc>>, _>(cn)?;
-                    if let Some(v) = v {
-                        let v = v.naive_utc().format("%Y-%m-%d %H:%M:%S");
-                        res.set(cn, v.to_string())?;
-                    }
-                }
+                "UUID" => set_map!(row, res, cn, uuid::Uuid, |v| v.to_string()),
+                "BYTEA" => set_opt!(row, res, cn, Vec<u8>),
+                "TIMESTAMP" => set_map!(row, res, cn, NaiveDateTime, |v| {
+                    v.format("%Y-%m-%d %H:%M:%S").to_string()
+                }),
+                "TIMESTAMPTZ" => set_map!(row, res, cn, DateTime<Utc>, |v| {
+                    v.naive_utc().format("%Y-%m-%d %H:%M:%S").to_string()
+                }),
                 "DATE" => {
-                    let v = row.try_get::<Option<NaiveDate>, _>(cn)?;
-                    if let Some(v) = v {
-                        let v = v.format("%Y-%m-%d");
-                        res.set(cn, v.to_string())?;
-                    }
+                    set_map!(row, res, cn, NaiveDate, |v| v
+                        .format("%Y-%m-%d")
+                        .to_string())
                 }
                 "TIME" => {
-                    let v = row.try_get::<Option<NaiveTime>, _>(cn)?;
-                    if let Some(v) = v {
-                        let v = v.format("%H:%M:%S");
-                        res.set(cn, v.to_string())?;
-                    }
+                    set_map!(row, res, cn, NaiveTime, |v| v
+                        .format("%H:%M:%S")
+                        .to_string())
                 }
                 "TEXT" | "VARCHAR" | "BPCHAR" | "NAME" | "UNKNOWN" => {
-                    let v = row.try_get::<Option<String>, _>(cn)?;
-                    res.set(cn, v)?;
+                    set_opt!(row, res, cn, String)
                 }
-                _ => {
-                    // 同 mysql 的兜底: 先试 String 再试 Vec<u8>, 都失败则省略该列
-                    let value = match row.try_get::<Option<String>, _>(cn).ok().flatten() {
-                        Some(s) => Some(LuaValue::String(lua.create_string(&s)?)),
-                        None => match row.try_get::<Option<Vec<u8>>, _>(cn).ok().flatten() {
-                            Some(b) => Some(LuaValue::String(lua.create_string(&b)?)),
-                            None => None,
-                        },
-                    };
-                    if let Some(v) = value {
-                        res.set(cn, v)?;
-                    }
-                }
+                _ => set_fallback!(row, res, lua, cn, cn),
             }
         }
         Ok(res)

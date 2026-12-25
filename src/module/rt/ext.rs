@@ -3,6 +3,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use mlua::prelude::*;
 
+use crate::core::rt_err;
 use crate::module::LuaModule;
 use crate::module::rt::rt::check_file_path;
 
@@ -38,7 +39,7 @@ impl ExtModule {
 
     /// 执行模块文件 (路径规则同 rt.execute: cwd 相对), 文件必须 return 一个 table
     fn eval_file(lua: &Lua, path: &str) -> LuaResult<LuaTable> {
-        let file = check_file_path(path).map_err(|e| LuaError::RuntimeError(e.to_string()))?;
+        let file = check_file_path(path).map_err(rt_err)?;
         match lua.load(file).eval::<LuaValue>()? {
             LuaValue::Table(table) => Ok(table),
             other => Err(LuaError::RuntimeError(format!(

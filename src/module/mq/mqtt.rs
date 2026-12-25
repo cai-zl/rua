@@ -6,8 +6,8 @@ use mlua::prelude::*;
 use rumqttc::{AsyncClient, QoS, SubscribeFilter};
 use tokio::sync::{RwLock, mpsc};
 
-use crate::core::lua_err;
 use crate::core::state::RuntimeState;
+use crate::core::{lua_err, rt_err};
 use crate::module::LuaModule;
 
 /// 断线/连接失败后到下一次重连尝试的等待 (broker 拒绝连接时 rumqttc 的 poll 立即返回 Err, 避免空转刷屏)
@@ -26,28 +26,6 @@ pub(crate) type MqttInitArgs = (
     Option<u8>,
     Option<bool>,
 );
-
-/// mq.use 的入参校验: 必须是 require("mqtt") 返回的那个模块 table (package.loaded.mqtt)
-pub(crate) fn expect_module(lua: &Lua, module: &LuaTable) -> LuaResult<()> {
-    let loaded = lua
-        .globals()
-        .get::<LuaTable>("package")?
-        .get::<LuaTable>("loaded")?
-        .get::<LuaTable>("mqtt");
-    match loaded {
-        Ok(t) if t.to_pointer() == module.to_pointer() => Ok(()),
-        _ => Err(LuaError::RuntimeError(
-            "mq.use expects the mqtt module: require('mqtt')".to_string(),
-        )),
-    }
-}
-
-/// mqtt 模块的共享状态; 模块未注册 (项目模式未声明 dep) 时报错
-pub(crate) fn state(lua: &Lua) -> LuaResult<MqttState> {
-    lua.app_data_ref::<MqttState>()
-        .map(|s| s.clone())
-        .ok_or_else(|| LuaError::RuntimeError("mqtt module not loaded".to_string()))
-}
 
 pub struct MqttModule {
     inner: MqttState,
@@ -195,16 +173,14 @@ pub(crate) async fn op_connect(
                 mqtt.qos,
             ),
             _ => {
-                return Err(LuaError::RuntimeError(
-                    "id or host or port cannot be empty".to_string(),
-                ));
+                return Err(rt_err("id or host or port cannot be empty"));
             }
         }
     };
     // 检查与写入同一把写锁, 避免并发 connect 各自通过检查产生双连接
     let mut mqtt = state.write().await;
     if mqtt.client.is_some() {
-        return Err(LuaError::RuntimeError("mqtt already connected".to_string()));
+        return Err(rt_err("mqtt already connected"));
     }
     let mut options = rumqttc::MqttOptions::new(id, host, port);
     options.set_keep_alive(Duration::from_secs(60));
@@ -226,7 +202,7 @@ pub(crate) async fn op_connect(
     if !initial.is_empty() {
         // 首次订阅请求入队, 连上后由事件循环发出; topic 非法时 connect 直接报错
         if let Err(e) = client.subscribe_many(initial).await {
-            return Err(LuaError::RuntimeError(e.to_string()));
+            return Err(rt_err(e));
         }
     }
     let (tx, mut rx) = mpsc::channel::<MqttMessage>(64);
@@ -260,7 +236,10 @@ pub(crate) async fn op_connect(
                     // payload 按 UTF-8 文本处理, 非 UTF-8 字节被替换为 U+FFFD
                     let payload = String::from_utf8_lossy(&v.payload);
                     if tx
-                        .send(MqttMessage::new(v.topic, payload.to_string()))
+                        .send(MqttMessage {
+                            topic: v.topic,
+                            payload: payload.to_string(),
+                        })
                         .await
                         .is_err()
                     {
@@ -374,10 +353,7 @@ pub(crate) async fn op_subscribe(
         filters.retain(|f| f.path != *t);
         filters.push(SubscribeFilter::new(t.clone(), qos));
     }
-    client
-        .subscribe_many(filters.clone())
-        .await
-        .map_err(|e| LuaError::RuntimeError(e.to_string()))
+    client.subscribe_many(filters.clone()).await.map_err(rt_err)
 }
 
 /// 运行中移除订阅; 未在订阅列表中的 topic 静默跳过
@@ -387,10 +363,7 @@ pub(crate) async fn op_unsubscribe(state: &MqttState, topics: Vec<String>) -> Lu
     for t in &topics {
         if let Some(pos) = filters.iter().position(|f| f.path == *t) {
             filters.remove(pos);
-            client
-                .unsubscribe(t)
-                .await
-                .map_err(|e| LuaError::RuntimeError(e.to_string()))?;
+            client.unsubscribe(t).await.map_err(rt_err)?;
         }
     }
     Ok(())
@@ -403,7 +376,7 @@ async fn connected_parts(
     let mqtt = state.read().await;
     match (&mqtt.client, &mqtt.subscriptions) {
         (Some(c), Some(s)) => Ok((c.clone(), s.clone())),
-        _ => Err(LuaError::RuntimeError("mqtt not connected".to_string())),
+        _ => Err(rt_err("mqtt not connected")),
     }
 }
 
@@ -424,12 +397,6 @@ impl LuaModule for MqttModule {
 pub struct MqttMessage {
     pub topic: String,
     pub payload: String,
-}
-
-impl MqttMessage {
-    pub fn new(topic: String, payload: String) -> Self {
-        Self { topic, payload }
-    }
 }
 
 pub struct Mqtt {

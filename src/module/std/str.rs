@@ -1,5 +1,6 @@
 use mlua::Lua;
 
+use crate::core::rt_err;
 use crate::module::LuaModule;
 
 pub struct StrModule;
@@ -37,9 +38,7 @@ impl StrModule {
     /// 全部替换 (纯文本, 非模式); from 为空报错
     fn replace(_: &Lua, (s, from, to): (String, String, String)) -> mlua::Result<String> {
         if from.is_empty() {
-            return Err(mlua::Error::RuntimeError(
-                "from must not be empty".to_string(),
-            ));
+            return Err(rt_err("from must not be empty"));
         }
         Ok(s.replace(&from, &to))
     }

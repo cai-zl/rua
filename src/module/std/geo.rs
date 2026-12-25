@@ -1,6 +1,7 @@
 use geo::{Bearing, Destination, Distance, Geodesic, Point};
 use mlua::prelude::*;
 
+use crate::core::rt_err;
 use crate::module::LuaModule;
 
 pub struct GeoModule;
@@ -79,9 +80,7 @@ impl FromLua for PointUserData {
                 y: this.y,
             });
         }
-        Err(LuaError::RuntimeError(
-            "convert to PointUserData error".to_string(),
-        ))
+        Err(rt_err("convert to PointUserData error"))
     }
 }
 

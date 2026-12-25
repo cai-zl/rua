@@ -168,12 +168,7 @@ pub(crate) fn bad_request(lua: &Lua, errors: &[(String, String)]) -> LuaResult<L
     let doc = serde_json::json!({ "message": "invalid request", "errors": map });
     let body = serde_json::to_string(&doc)
         .map_err(|e| LuaError::RuntimeError(format!("invalid request body: {e}")))?;
-    let t = lua.create_table()?;
-    t.raw_set("status", 400_u16)?;
-    let headers = lua.create_table()?;
-    headers.raw_set("content-type", "application/json")?;
-    t.raw_set("headers", headers)?;
-    t.raw_set("body", body)?;
+    let t = super::resp_table(lua, 400, &[("content-type", "application/json")], body)?;
     let et = lua.create_table()?;
     for (k, v) in errors {
         et.raw_set(k.as_str(), v.as_str())?;

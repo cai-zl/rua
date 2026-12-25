@@ -6,6 +6,7 @@ use std::time::Duration;
 use mlua::prelude::*;
 use tokio::sync::{Notify, watch};
 
+use crate::core::rt_err;
 use crate::core::state::RuntimeState;
 use crate::module::LuaModule;
 
@@ -232,10 +233,9 @@ impl LuaUserData for Spawned {
                             this.program
                         ))
                     })?
-                    .map_err(|e| LuaError::RuntimeError(e.to_string()))?;
+                    .map_err(rt_err)?;
             } else {
-                wait.await
-                    .map_err(|e| LuaError::RuntimeError(e.to_string()))?;
+                wait.await.map_err(rt_err)?;
             }
             Ok(this.exit_rx.borrow().unwrap_or(-1))
         });

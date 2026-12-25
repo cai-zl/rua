@@ -120,19 +120,19 @@ impl HttpModule {
         _lua: Lua,
         (url, query): (String, Option<LuaTable>),
     ) -> LuaResult<HttpResponse> {
-        Ok(Self::get(url, query).await?)
+        Self::get(url, query).await.map_err(lua_err)
     }
 
     async fn lua_post_json(_lua: Lua, (url, body): (String, LuaTable)) -> LuaResult<HttpResponse> {
-        Ok(Self::post_json(url, body).await?)
+        Self::post_json(url, body).await.map_err(lua_err)
     }
 
     async fn lua_post_form(_lua: Lua, (url, form): (String, LuaTable)) -> LuaResult<HttpResponse> {
-        Ok(Self::post_form(url, form).await?)
+        Self::post_form(url, form).await.map_err(lua_err)
     }
 
     async fn lua_request(_lua: Lua, opts: LuaTable) -> LuaResult<HttpResponse> {
-        Ok(Self::request(opts).await?)
+        Self::request(opts).await.map_err(lua_err)
     }
 }
 

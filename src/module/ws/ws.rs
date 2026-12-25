@@ -13,6 +13,7 @@ use tokio_tungstenite::{
     tungstenite::{Message, protocol::CloseFrame},
 };
 
+use crate::core::rt_err;
 use crate::core::state::RuntimeState;
 use crate::module::LuaModule;
 
@@ -85,7 +86,7 @@ struct WsOutbox {
 }
 
 fn ws_closed() -> LuaError {
-    LuaError::RuntimeError("websocket closed".into())
+    rt_err("websocket closed")
 }
 
 /// close(code?, reason?) 的默认值: 1000 + 空原因
@@ -108,7 +109,7 @@ impl WsConn {
         if self.queued.fetch_add(bytes, Ordering::Relaxed) + bytes > MAX_WS_QUEUE_BYTES {
             self.queued.fetch_sub(bytes, Ordering::Relaxed);
             self.kick.send_replace(());
-            return Err(LuaError::RuntimeError("websocket send queue full".into()));
+            return Err(rt_err("websocket send queue full"));
         }
         if tx.send(msg).is_err() {
             self.queued.fetch_sub(bytes, Ordering::Relaxed);
@@ -124,9 +125,8 @@ impl WsConn {
             _ => Message::Text(
                 data.to_str()
                     .map_err(|_| {
-                        LuaError::RuntimeError(
-                            "ws send: text must be valid utf-8, pass binary = true for raw bytes"
-                                .into(),
+                        rt_err(
+                            "ws send: text must be valid utf-8, pass binary = true for raw bytes",
                         )
                     })?
                     .to_string()
@@ -164,9 +164,7 @@ impl WsModule {
         };
         let h = WsHandlers::parse(&t, "ws.connect")?;
         if !(url.starts_with("ws://") || url.starts_with("wss://")) {
-            return Err(LuaError::RuntimeError(
-                "ws.connect: url must start with ws:// or wss://".into(),
-            ));
+            return Err(rt_err("ws.connect: url must start with ws:// or wss://"));
         }
         // tokio-tungstenite 以 rustls no-provider 编译: 进程级 provider 只能装一次, 已装时的 Err 忽略 (同 mqtt.rs)
         let _ = rustls::crypto::ring::default_provider().install_default();

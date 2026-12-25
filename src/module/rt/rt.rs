@@ -5,6 +5,7 @@ use std::time::Duration;
 use mlua::AnyUserData;
 use mlua::prelude::*;
 
+use crate::core::rt_err;
 use crate::core::state::RuntimeState;
 use crate::module::LuaModule;
 use crate::module::rt::task::TaskModule;
@@ -18,13 +19,10 @@ impl RtModule {
         lua: &Lua,
         (chunk, interval, timeout_ms): (LuaValue, u64, Option<u64>),
     ) -> LuaResult<AnyUserData> {
-        let func = Self::parse_value(lua, chunk)?.ok_or_else(|| {
-            LuaError::RuntimeError("chunk must be a function or a script path".to_string())
-        })?;
+        let func = Self::parse_value(lua, chunk)?
+            .ok_or_else(|| rt_err("chunk must be a function or a script path"))?;
         if interval == 0 {
-            return Err(LuaError::RuntimeError(
-                "schedule interval cannot be empty".to_string(),
-            ));
+            return Err(rt_err("schedule interval cannot be empty"));
         }
         let state = RuntimeState::get(lua);
         let mut task = TaskModule::new_loop(func, interval, timeout_ms);
@@ -42,9 +40,7 @@ impl RtModule {
                 lua.load(s).exec_async().await?;
             }
             _ => {
-                return Err(LuaError::RuntimeError(
-                    "chunk must be a function or a script path".to_string(),
-                ));
+                return Err(rt_err("chunk must be a function or a script path"));
             }
         };
         Ok(())
@@ -141,7 +137,7 @@ impl LuaUserData for JoinHandle {
             let mut rx = this.result_rx.clone();
             async move {
                 let wait = rx.wait_for(|r| r.is_some());
-                let closed = || LuaError::RuntimeError("rt.spawn task was aborted".to_string());
+                let closed = || rt_err("rt.spawn task was aborted");
                 match timeout_ms {
                     Some(ms) => {
                         tokio::time::timeout(Duration::from_millis(ms), wait)

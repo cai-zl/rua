@@ -15,11 +15,12 @@ use sqlx::MySql;
 use sqlx::Postgres;
 #[cfg(feature = "sqlite")]
 use sqlx::Sqlite;
+use sqlx::pool::PoolConnection;
 use sqlx::{Database, Pool, Transaction};
 use tokio::sync::RwLock;
 
-use crate::core::lua_err;
 use crate::core::state::RuntimeState;
+use crate::core::{lua_err, rt_err};
 use crate::module::LuaModule;
 
 /// 一种数据库驱动的差异点; 其余逻辑 (查询/事务) 全部泛型共用
@@ -37,8 +38,35 @@ pub(crate) trait Driver: Database {
         sql.to_string()
     }
 
-    /// 绑定参数并执行, 返回全部行
-    /// (sqlx 的 Encode/Type/IntoArguments 均按驱动实现, 无法泛型, 绑定与执行由各驱动落地)
+    /// 单个 Lua 值绑定到查询; sqlx 的 Encode/Type 按驱动实现, 绑定留在 trait 上:
+    /// 默认体覆盖 mysql/sqlite, pgsql 覆盖 Integer 分支 (INT4)
+    /// where 即各后端都实现了基础标量的 Encode/Type, 使默认体可对泛型 Self 编译
+    fn bind_one<'q>(
+        q: sqlx::query::Query<'q, Self, <Self as sqlx::Database>::Arguments<'q>>,
+        v: LuaValue,
+    ) -> anyhow::Result<sqlx::query::Query<'q, Self, <Self as sqlx::Database>::Arguments<'q>>>
+    where
+        Option<String>: sqlx::Encode<'q, Self> + sqlx::Type<Self>,
+        bool: sqlx::Encode<'q, Self> + sqlx::Type<Self>,
+        f64: sqlx::Encode<'q, Self> + sqlx::Type<Self>,
+        i64: sqlx::Encode<'q, Self> + sqlx::Type<Self>,
+        String: sqlx::Encode<'q, Self> + sqlx::Type<Self>,
+    {
+        match v {
+            LuaValue::Nil => Ok(q.bind(Option::<String>::None)),
+            LuaValue::Boolean(b) => Ok(q.bind(b)),
+            LuaValue::Integer(i) => Ok(q.bind(i)),
+            LuaValue::Number(n) => Ok(q.bind(n)),
+            LuaValue::String(s) => Ok(q.bind(s.to_str()?.to_string())),
+            _ => Err(anyhow::anyhow!(
+                "unsupported parameter type for {} binding",
+                <Self as Driver>::NAME
+            )),
+        }
+    }
+
+    /// 绑定参数并执行, 返回全部行 (绑定走 [Driver::bind_one], 执行循环因 sqlx 泛型
+    /// Future 的 Send 证明而留在各驱动)
     fn fetch_all(
         conn: &mut Self::Connection,
         sql: &str,
@@ -57,6 +85,7 @@ pub(crate) trait Driver: Database {
     /// None 表示该库没有 last-insert-id (Lua 侧返回 nil)
     fn insert_id(r: &Self::QueryResult) -> anyhow::Result<Option<i64>>;
 
+    /// 单行结果 -> Lua 表; 实现用 db/mod.rs 的 set_opt!/set_map!/set_fallback! 同形臂宏
     fn row_to_table(lua: &Lua, row: &Self::Row) -> anyhow::Result<LuaTable>;
 }
 
@@ -120,7 +149,7 @@ impl<DB: Driver> LuaUserData for TxConn<DB> {
                 let tx = this
                     .tx
                     .as_mut()
-                    .ok_or_else(|| LuaError::RuntimeError("transaction already finished".into()))?;
+                    .ok_or_else(|| rt_err("transaction already finished"))?;
                 query::<DB>(&lua, &mut **tx, &sql, params)
                     .await
                     .map_err(lua_err)
@@ -132,7 +161,7 @@ impl<DB: Driver> LuaUserData for TxConn<DB> {
                 let tx = this
                     .tx
                     .as_mut()
-                    .ok_or_else(|| LuaError::RuntimeError("transaction already finished".into()))?;
+                    .ok_or_else(|| rt_err("transaction already finished"))?;
                 execute::<DB>(&mut **tx, &sql, params)
                     .await
                     .map_err(lua_err)
@@ -144,7 +173,7 @@ impl<DB: Driver> LuaUserData for TxConn<DB> {
                 let tx = this
                     .tx
                     .as_mut()
-                    .ok_or_else(|| LuaError::RuntimeError("transaction already finished".into()))?;
+                    .ok_or_else(|| rt_err("transaction already finished"))?;
                 insert::<DB>(&mut **tx, &sql, params).await.map_err(lua_err)
             },
         );
@@ -169,9 +198,7 @@ pub(crate) async fn transaction<DB: Driver>(
     let commit = matches!(&result, Ok(v) if !matches!(v, LuaValue::Boolean(false)));
     let taken = conn.borrow_mut::<TxConn<DB>>()?.tx.take();
     let Some(tx) = taken else {
-        return Err(LuaError::RuntimeError(
-            "transaction already finished".into(),
-        ));
+        return Err(rt_err("transaction already finished"));
     };
     if commit {
         tx.commit().await.map_err(|e| {
@@ -194,19 +221,26 @@ fn not_connected<DB: Driver>() -> LuaError {
     LuaError::RuntimeError(format!("{} not connected", <DB as Driver>::NAME))
 }
 
+async fn acquire<DB: Driver>(state: &DbState<DB>) -> LuaResult<Pool<DB>> {
+    state.read().await.clone().ok_or_else(not_connected::<DB>)
+}
+
+async fn acquire_conn<DB: Driver>(state: &DbState<DB>) -> LuaResult<PoolConnection<DB>> {
+    acquire(state).await?.acquire().await.map_err(|e| {
+        LuaError::RuntimeError(format!(
+            "{} acquire connection failed: {e}",
+            <DB as Driver>::NAME
+        ))
+    })
+}
+
 pub(crate) async fn op_query<DB: Driver>(
     state: &DbState<DB>,
     lua: &Lua,
     sql: String,
     params: LuaVariadic<LuaValue>,
 ) -> LuaResult<Option<LuaTable>> {
-    let pool = state.read().await.clone().ok_or_else(not_connected::<DB>)?;
-    let mut conn = pool.acquire().await.map_err(|e| {
-        LuaError::RuntimeError(format!(
-            "{} acquire connection failed: {e}",
-            <DB as Driver>::NAME
-        ))
-    })?;
+    let mut conn = acquire_conn::<DB>(state).await?;
     query::<DB>(lua, &mut conn, &sql, params)
         .await
         .map_err(lua_err)
@@ -217,13 +251,7 @@ pub(crate) async fn op_execute<DB: Driver>(
     sql: String,
     params: LuaVariadic<LuaValue>,
 ) -> LuaResult<u64> {
-    let pool = state.read().await.clone().ok_or_else(not_connected::<DB>)?;
-    let mut conn = pool.acquire().await.map_err(|e| {
-        LuaError::RuntimeError(format!(
-            "{} acquire connection failed: {e}",
-            <DB as Driver>::NAME
-        ))
-    })?;
+    let mut conn = acquire_conn::<DB>(state).await?;
     execute::<DB>(&mut conn, &sql, params)
         .await
         .map_err(lua_err)
@@ -234,13 +262,7 @@ pub(crate) async fn op_insert<DB: Driver>(
     sql: String,
     params: LuaVariadic<LuaValue>,
 ) -> LuaResult<Option<i64>> {
-    let pool = state.read().await.clone().ok_or_else(not_connected::<DB>)?;
-    let mut conn = pool.acquire().await.map_err(|e| {
-        LuaError::RuntimeError(format!(
-            "{} acquire connection failed: {e}",
-            <DB as Driver>::NAME
-        ))
-    })?;
+    let mut conn = acquire_conn::<DB>(state).await?;
     insert::<DB>(&mut conn, &sql, params).await.map_err(lua_err)
 }
 
@@ -249,7 +271,7 @@ pub(crate) async fn op_transaction<DB: Driver>(
     lua: &Lua,
     callback: LuaFunction,
 ) -> LuaResult<LuaValue> {
-    let pool = state.read().await.clone().ok_or_else(not_connected::<DB>)?;
+    let pool = acquire::<DB>(state).await?;
     transaction::<DB>(lua, pool, callback).await
 }
 
@@ -493,7 +515,7 @@ pub(crate) fn backend_from_module(lua: &Lua, module: &LuaTable) -> LuaResult<Bac
 }
 
 fn not_bound() -> LuaError {
-    LuaError::RuntimeError("db not bound: db.use(require('mysql'))".into())
+    rt_err("db not bound: db.use(require('mysql'))")
 }
 
 /// 与具体数据库无关的入口: db.use(mysql/sqlite/pgsql) 绑定后,
@@ -641,10 +663,10 @@ mod test {
         {
             let mut q = sqlx::query::<MySql>("select 1");
             for p in ok.iter().cloned() {
-                q = crate::module::db::mysql::bind_one(q, p).unwrap();
+                q = <MySql as super::Driver>::bind_one(q, p).unwrap();
             }
             assert!(
-                crate::module::db::mysql::bind_one(sqlx::query::<MySql>("select 1"), bad())
+                <MySql as super::Driver>::bind_one(sqlx::query::<MySql>("select 1"), bad())
                     .is_err()
             );
         }
@@ -652,10 +674,10 @@ mod test {
         {
             let mut q = sqlx::query::<Sqlite>("select 1");
             for p in ok.iter().cloned() {
-                q = crate::module::db::sqlite::bind_one(q, p).unwrap();
+                q = <Sqlite as super::Driver>::bind_one(q, p).unwrap();
             }
             assert!(
-                crate::module::db::sqlite::bind_one(sqlx::query::<Sqlite>("select 1"), bad())
+                <Sqlite as super::Driver>::bind_one(sqlx::query::<Sqlite>("select 1"), bad())
                     .is_err()
             );
         }
@@ -663,10 +685,10 @@ mod test {
         {
             let mut q = sqlx::query::<Postgres>("select 1");
             for p in ok.iter().cloned() {
-                q = crate::module::db::pgsql::bind_one(q, p).unwrap();
+                q = <Postgres as super::Driver>::bind_one(q, p).unwrap();
             }
             assert!(
-                crate::module::db::pgsql::bind_one(sqlx::query::<Postgres>("select 1"), bad())
+                <Postgres as super::Driver>::bind_one(sqlx::query::<Postgres>("select 1"), bad())
                     .is_err()
             );
         }

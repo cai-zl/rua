@@ -1,6 +1,7 @@
 use chrono::{Local, TimeZone as _, Utc};
 use mlua::prelude::*;
 
+use crate::core::rt_err;
 use crate::module::LuaModule;
 
 pub struct TimeModule;
@@ -18,17 +19,10 @@ impl TimeModule {
     fn format(_lua: &Lua, (ms, fmt): (Option<i64>, Option<String>)) -> LuaResult<String> {
         let ms = ms.unwrap_or_else(|| Utc::now().timestamp_millis());
         let Some(t) = Local.timestamp_millis_opt(ms).single() else {
-            return Err(LuaError::RuntimeError("timestamp out of range".to_string()));
+            return Err(rt_err("timestamp out of range"));
         };
         let fmt = fmt.as_deref().unwrap_or(DEFAULT_FMT);
-        // chrono 的 format 遇到非法格式串会 panic, 先校验
-        if chrono::format::StrftimeItems::new(fmt)
-            .any(|it| matches!(it, chrono::format::Item::Error))
-        {
-            return Err(LuaError::RuntimeError(format!(
-                "invalid time format `{fmt}`"
-            )));
-        }
+        check_fmt(fmt)?;
         Ok(t.format(fmt).to_string())
     }
 
@@ -44,9 +38,7 @@ impl TimeModule {
         } else {
             let t = chrono::NaiveDateTime::parse_from_str(&s, &fmt).map_err(parse_err)?;
             let Some(t) = t.and_local_timezone(Local).single() else {
-                return Err(LuaError::RuntimeError(
-                    "ambiguous or nonexistent local time".to_string(),
-                ));
+                return Err(rt_err("ambiguous or nonexistent local time"));
             };
             Ok(t.timestamp_millis())
         }
@@ -67,8 +59,18 @@ impl LuaModule for TimeModule {
     }
 }
 
-/// 默认时间格式 (now/format/parse 共用)
-const DEFAULT_FMT: &str = "%Y-%m-%d %H:%M:%S";
+/// 默认时间格式 (now/format/parse 共用; log 模块也引用)
+pub(crate) const DEFAULT_FMT: &str = "%Y-%m-%d %H:%M:%S";
+
+/// chrono 的 format 遇到非法格式串会 panic, 先校验 (time.format 与 log.set_time_format 共用)
+pub(crate) fn check_fmt(fmt: &str) -> LuaResult<()> {
+    if chrono::format::StrftimeItems::new(fmt).any(|it| matches!(it, chrono::format::Item::Error)) {
+        return Err(LuaError::RuntimeError(format!(
+            "invalid time format `{fmt}`"
+        )));
+    }
+    Ok(())
+}
 
 #[cfg(test)]
 mod test {

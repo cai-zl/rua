@@ -167,34 +167,14 @@ impl ProjectModule {
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
+        let (manifest, main, app) = match layout {
+            Layout::Full => (MANIFEST_FULL, MAIN_FULL, APP_FULL),
+            Layout::Simple => (MANIFEST, MAIN, APP),
+        };
         let mut files = vec![
-            (
-                "rua.lua",
-                if matches!(layout, Layout::Full) {
-                    MANIFEST_FULL
-                } else {
-                    MANIFEST
-                }
-                .to_string(),
-            ),
-            (
-                "main.lua",
-                if matches!(layout, Layout::Full) {
-                    MAIN_FULL
-                } else {
-                    MAIN
-                }
-                .to_string(),
-            ),
-            (
-                "src/app.lua",
-                if matches!(layout, Layout::Full) {
-                    APP_FULL
-                } else {
-                    APP
-                }
-                .to_string(),
-            ),
+            ("rua.lua", manifest.to_string()),
+            ("main.lua", main.to_string()),
+            ("src/app.lua", app.to_string()),
         ];
         if matches!(layout, Layout::Full) {
             files.extend([

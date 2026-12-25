@@ -6,76 +6,40 @@ use crate::module::LuaModule;
 
 pub struct SerdeModule;
 
+/// 三种文本编解码的同形封装: $path 的 to_string/from_str/from_slice, 错误文案含 $label
+macro_rules! codec {
+    ($to:ident, $from:ident, $is:ident, $label:literal, $path:ident) => {
+        fn $to(_lua: &Lua, table: LuaTable) -> LuaResult<String> {
+            $path::to_string(&table).map_err(|e| {
+                LuaError::SerializeError(format!("table conversion to {} error: {e}", $label))
+            })
+        }
+        fn $from(lua: &Lua, s: String) -> LuaResult<LuaValue> {
+            match $path::from_str::<Value>(&s) {
+                Ok(v) => Ok(lua.to_value(&v)?),
+                Err(e) => Err(LuaError::SerializeError(format!(
+                    "{} conversion to table error: {e}",
+                    $label
+                ))),
+            }
+        }
+        /// 语法校验: IgnoredAny 只走解析器不建值树; from_slice: 非法 UTF-8 当作非法文档
+        fn $is(_lua: &Lua, s: LuaString) -> LuaResult<(bool, Option<String>)> {
+            Ok(match $path::from_slice::<IgnoredAny>(&s.as_bytes()) {
+                Ok(_) => (true, None),
+                Err(e) => (false, Some(e.to_string())),
+            })
+        }
+    };
+}
+
 impl SerdeModule {
-    fn to_json(_lua: &Lua, table: LuaTable) -> LuaResult<String> {
-        serde_json::to_string(&table)
-            .map_err(|e| LuaError::SerializeError(format!("table conversion to json error: {e}")))
-    }
-
-    fn from_json(lua: &Lua, json: String) -> LuaResult<LuaValue> {
-        match serde_json::from_str::<Value>(&json) {
-            Ok(j) => Ok(lua.to_value(&j)?),
-            Err(e) => Err(LuaError::SerializeError(format!(
-                "json conversion to table error: {e}"
-            ))),
-        }
-    }
-
-    fn to_toml(_lua: &Lua, table: LuaTable) -> LuaResult<String> {
-        toml::to_string(&table)
-            .map_err(|e| LuaError::SerializeError(format!("table conversion to toml error: {e}")))
-    }
-
-    fn from_toml(lua: &Lua, s: String) -> LuaResult<LuaValue> {
-        match toml::from_str::<Value>(&s) {
-            Ok(v) => Ok(lua.to_value(&v)?),
-            Err(e) => Err(LuaError::SerializeError(format!(
-                "toml conversion to table error: {e}"
-            ))),
-        }
-    }
-
-    fn to_yaml(_lua: &Lua, table: LuaTable) -> LuaResult<String> {
-        serde_yaml_ng::to_string(&table)
-            .map_err(|e| LuaError::SerializeError(format!("table conversion to yaml error: {e}")))
-    }
-
-    fn from_yaml(lua: &Lua, s: String) -> LuaResult<LuaValue> {
-        match serde_yaml_ng::from_str::<Value>(&s) {
-            Ok(v) => Ok(lua.to_value(&v)?),
-            Err(e) => Err(LuaError::SerializeError(format!(
-                "yaml conversion to table error: {e}"
-            ))),
-        }
-    }
+    codec!(to_json, from_json, is_json, "json", serde_json);
+    codec!(to_toml, from_toml, is_toml, "toml", toml);
+    codec!(to_yaml, from_yaml, is_yaml, "yaml", serde_yaml_ng);
 
     fn from_xml(lua: &Lua, xml: String) -> LuaResult<LuaTable> {
         XmlElement::xml_to_table(lua, &xml)
-    }
-
-    /// 语法校验: 合法返回 (true, None), 非法返回 (false, Some(解析器错误原因))
-    /// IgnoredAny 只走解析器不建值树; 用 from_slice 而非 from_str: 非法 UTF-8 当作非法文档返回, 而不是在参数转换时抛错
-    fn is_json(_lua: &Lua, s: LuaString) -> LuaResult<(bool, Option<String>)> {
-        Ok(match serde_json::from_slice::<IgnoredAny>(&s.as_bytes()) {
-            Ok(_) => (true, None),
-            Err(e) => (false, Some(e.to_string())),
-        })
-    }
-
-    fn is_toml(_lua: &Lua, s: LuaString) -> LuaResult<(bool, Option<String>)> {
-        Ok(match toml::from_slice::<IgnoredAny>(&s.as_bytes()) {
-            Ok(_) => (true, None),
-            Err(e) => (false, Some(e.to_string())),
-        })
-    }
-
-    fn is_yaml(_lua: &Lua, s: LuaString) -> LuaResult<(bool, Option<String>)> {
-        Ok(
-            match serde_yaml_ng::from_slice::<IgnoredAny>(&s.as_bytes()) {
-                Ok(_) => (true, None),
-                Err(e) => (false, Some(e.to_string())),
-            },
-        )
     }
 
     /// XML 与 from_xml 共用 parse_str, 不建 table; 非法 UTF-8 直接判非法

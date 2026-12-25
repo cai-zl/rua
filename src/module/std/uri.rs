@@ -1,6 +1,8 @@
 use mlua::prelude::*;
 use url::Url;
 
+use crate::core::parse_query;
+use crate::core::rt_err;
 use crate::module::LuaModule;
 
 /// WHATWG URL 解析结果; scheme/host/port 等组件可读写, tostring 输出完整 URL
@@ -37,9 +39,7 @@ impl LuaUserData for UriUserData {
                 .map_err(|e| LuaError::RuntimeError(format!("invalid host: {e}")))
         });
         fields.add_field_method_set("port", |_, this, p: Option<u16>| {
-            this.url
-                .set_port(p)
-                .map_err(|_| LuaError::RuntimeError("invalid port".to_string()))
+            this.url.set_port(p).map_err(|_| rt_err("invalid port"))
         });
         // path/query/fragment 原样存储, 需要 percent 编码时用 uri.encode 自行处理
         fields.add_field_method_set("path", |_, this, p: String| {
@@ -57,12 +57,12 @@ impl LuaUserData for UriUserData {
         fields.add_field_method_set("username", |_, this, u: String| {
             this.url
                 .set_username(&u)
-                .map_err(|_| LuaError::RuntimeError("cannot set username".to_string()))
+                .map_err(|_| rt_err("cannot set username"))
         });
         fields.add_field_method_set("password", |_, this, p: Option<String>| {
             this.url
                 .set_password(p.as_deref())
-                .map_err(|_| LuaError::RuntimeError("cannot set password".to_string()))
+                .map_err(|_| rt_err("cannot set password"))
         });
     }
 
@@ -98,8 +98,8 @@ fn scalar_to_string(v: LuaValue) -> LuaResult<Option<String>> {
         LuaValue::Number(f) => Some(f.to_string()),
         LuaValue::Boolean(b) => Some(b.to_string()),
         _ => {
-            return Err(LuaError::RuntimeError(
-                "query value must be a string, number, boolean or array of them".to_string(),
+            return Err(rt_err(
+                "query value must be a string, number, boolean or array of them",
             ));
         }
     })
@@ -111,18 +111,15 @@ fn build_query(tbl: &LuaTable) -> LuaResult<String> {
     for pair in tbl.pairs::<LuaValue, LuaValue>() {
         let (k, v) = pair?;
         let LuaValue::String(k) = k else {
-            return Err(LuaError::RuntimeError(
-                "query key must be a string".to_string(),
-            ));
+            return Err(rt_err("query key must be a string"));
         };
         let key = k.to_str()?.to_string();
         match v {
             LuaValue::Table(t) => {
                 let len = t.raw_len();
                 if len == 0 {
-                    return Err(LuaError::RuntimeError(
-                        "query value must be a string, number, boolean or array of them"
-                            .to_string(),
+                    return Err(rt_err(
+                        "query value must be a string, number, boolean or array of them",
                     ));
                 }
                 for i in 1..=len {
@@ -144,26 +141,6 @@ fn build_query(tbl: &LuaTable) -> LuaResult<String> {
         ser.append_pair(k, v);
     }
     Ok(ser.finish())
-}
-
-/// form 编码 query -> table; 重复键合并为数组
-fn parse_query(lua: &Lua, s: &str) -> LuaResult<LuaTable> {
-    let t = lua.create_table()?;
-    for (k, v) in form_urlencoded::parse(s.as_bytes()) {
-        let k = k.into_owned();
-        let v = v.into_owned();
-        match t.raw_get::<LuaValue>(k.as_str())? {
-            LuaValue::Nil => t.raw_set(k.as_str(), v)?,
-            LuaValue::Table(arr) => arr.raw_set(arr.raw_len() as i64 + 1, v)?,
-            prev => {
-                let arr = lua.create_table()?;
-                arr.raw_set(1_i64, prev)?;
-                arr.raw_set(2_i64, v)?;
-                t.raw_set(k.as_str(), arr)?;
-            }
-        }
-    }
-    Ok(t)
 }
 
 pub struct UriModule;

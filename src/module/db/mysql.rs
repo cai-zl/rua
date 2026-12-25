@@ -3,31 +3,14 @@ use std::sync::Arc;
 use chrono::{DateTime, NaiveDate, NaiveDateTime, NaiveTime, Utc};
 use mlua::prelude::*;
 use sqlx::mysql::{MySqlQueryResult, MySqlRow};
-use sqlx::query::Query;
 use sqlx::{Column, MySql, Row, TypeInfo};
 use tokio::sync::RwLock;
 
+use super::{set_fallback, set_map, set_opt};
 use crate::module::LuaModule;
 use crate::module::db::db::{self, DbState, Driver};
 
 pub struct MysqlModule;
-
-/// 单个 Lua 值绑定到查询; sqlx 的 Encode/Type 按驱动实现, 无法跨驱动泛型
-pub(crate) fn bind_one<'q>(
-    q: Query<'q, MySql, <MySql as sqlx::Database>::Arguments<'q>>,
-    v: LuaValue,
-) -> anyhow::Result<Query<'q, MySql, <MySql as sqlx::Database>::Arguments<'q>>> {
-    match v {
-        LuaValue::Nil => Ok(q.bind(Option::<String>::None)),
-        LuaValue::Boolean(b) => Ok(q.bind(b)),
-        LuaValue::Integer(i) => Ok(q.bind(i)),
-        LuaValue::Number(n) => Ok(q.bind(n)),
-        LuaValue::String(s) => Ok(q.bind(s.to_str()?.to_string())),
-        _ => Err(anyhow::anyhow!(
-            "unsupported parameter type for mysql binding"
-        )),
-    }
-}
 
 impl Driver for MySql {
     const NAME: &'static str = "mysql";
@@ -39,7 +22,7 @@ impl Driver for MySql {
     ) -> anyhow::Result<Vec<MySqlRow>> {
         let mut q = sqlx::query::<MySql>(sql);
         for p in params {
-            q = bind_one(q, p)?;
+            q = Self::bind_one(q, p)?;
         }
         Ok(q.fetch_all(&mut *conn).await?)
     }
@@ -51,7 +34,7 @@ impl Driver for MySql {
     ) -> anyhow::Result<MySqlQueryResult> {
         let mut q = sqlx::query::<MySql>(sql);
         for p in params {
-            q = bind_one(q, p)?;
+            q = Self::bind_one(q, p)?;
         }
         Ok(q.execute(&mut *conn).await?)
     }
@@ -71,110 +54,44 @@ impl Driver for MySql {
         let res = lua.create_table()?;
         for c in row.columns().iter() {
             let cn = c.name();
-            let t = c.type_info();
-            match t.name() {
-                "BOOLEAN" => {
-                    let v = row.try_get::<Option<bool>, &str>(cn)?;
-                    res.set(cn, v)?;
-                }
-                "TINYINT UNSIGNED" | "BIT" => {
-                    let v = row.try_get::<Option<u8>, &str>(cn)?;
-                    res.set(cn, v)?;
-                }
-                "SMALLINT UNSIGNED" | "YEAR" => {
-                    let v = row.try_get::<Option<u16>, &str>(cn)?;
-                    res.set(cn, v)?;
-                }
-                "INT UNSIGNED" | "MEDIUMINT UNSIGNED" => {
-                    let v = row.try_get::<Option<u32>, &str>(cn)?;
-                    res.set(cn, v)?;
-                }
-                "BIGINT UNSIGNED" => {
-                    let v = row.try_get::<Option<u64>, &str>(cn)?;
-                    res.set(cn, v)?;
-                }
-                "TINYINT" => {
-                    let v = row.try_get::<Option<i8>, &str>(cn)?;
-                    res.set(cn, v)?;
-                }
-                "SMALLINT" => {
-                    let v = row.try_get::<Option<i16>, &str>(cn)?;
-                    res.set(cn, v)?;
-                }
-                "INT" | "MEDIUMINT" => {
-                    let v = row.try_get::<Option<i32>, &str>(cn)?;
-                    res.set(cn, v)?;
-                }
-                "BIGINT" => {
-                    let v = row.try_get::<Option<i64>, &str>(cn)?;
-                    res.set(cn, v)?;
-                }
-                "FLOAT" => {
-                    let v = row.try_get::<Option<f32>, &str>(cn)?;
-                    res.set(cn, v)?;
-                }
-                "DOUBLE" => {
-                    let v = row.try_get::<Option<f64>, &str>(cn)?;
-                    res.set(cn, v)?;
-                }
-                "TIMESTAMP" => {
-                    let v = row.try_get::<Option<DateTime<Utc>>, &str>(cn)?;
-                    if let Some(v) = v {
-                        let v = v.naive_utc().format("%Y-%m-%d %H:%M:%S");
-                        res.set(cn, v.to_string())?;
-                    }
-                }
+            match c.type_info().name() {
+                "BOOLEAN" => set_opt!(row, res, cn, bool),
+                "TINYINT UNSIGNED" | "BIT" => set_opt!(row, res, cn, u8),
+                "SMALLINT UNSIGNED" | "YEAR" => set_opt!(row, res, cn, u16),
+                "INT UNSIGNED" | "MEDIUMINT UNSIGNED" => set_opt!(row, res, cn, u32),
+                "BIGINT UNSIGNED" => set_opt!(row, res, cn, u64),
+                "TINYINT" => set_opt!(row, res, cn, i8),
+                "SMALLINT" => set_opt!(row, res, cn, i16),
+                "INT" | "MEDIUMINT" => set_opt!(row, res, cn, i32),
+                "BIGINT" => set_opt!(row, res, cn, i64),
+                "FLOAT" => set_opt!(row, res, cn, f32),
+                "DOUBLE" => set_opt!(row, res, cn, f64),
+                "TIMESTAMP" => set_map!(row, res, cn, DateTime<Utc>, |v| {
+                    v.naive_utc().format("%Y-%m-%d %H:%M:%S").to_string()
+                }),
                 "DATE" => {
-                    let v = row.try_get::<Option<NaiveDate>, &str>(cn)?;
-                    if let Some(v) = v {
-                        let v = v.format("%Y-%m-%d");
-                        res.set(cn, v.to_string())?;
-                    }
+                    set_map!(row, res, cn, NaiveDate, |v| v
+                        .format("%Y-%m-%d")
+                        .to_string())
                 }
                 "TIME" => {
-                    let v = row.try_get::<Option<NaiveTime>, &str>(cn)?;
-                    if let Some(v) = v {
-                        let v = v.format("%H:%M:%S");
-                        res.set(cn, v.to_string())?;
-                    }
+                    set_map!(row, res, cn, NaiveTime, |v| v
+                        .format("%H:%M:%S")
+                        .to_string())
                 }
-                "DATETIME" => {
-                    let v = row.try_get::<Option<NaiveDateTime>, &str>(cn)?;
-                    if let Some(v) = v {
-                        let v = v.format("%Y-%m-%d %H:%M:%S");
-                        res.set(cn, v.to_string())?;
-                    }
-                }
+                "DATETIME" => set_map!(row, res, cn, NaiveDateTime, |v| {
+                    v.format("%Y-%m-%d %H:%M:%S").to_string()
+                }),
                 "JSON" | "VARCHAR" | "TINYTEXT" | "TEXT" | "MEDIUMTEXT" | "LONGTEXT" | "CHAR"
-                | "ENUM" | "SET" => {
-                    let v = row.try_get::<Option<String>, &str>(cn)?;
-                    res.set(cn, v)?;
-                }
+                | "ENUM" | "SET" => set_opt!(row, res, cn, String),
                 "DECIMAL" => {
                     // DECIMAL 为精确小数, 按字符串返回避免 f64 精度丢失 (金额场景)
-                    let v = row.try_get::<Option<rust_decimal::Decimal>, &str>(cn)?;
-                    if let Some(v) = v {
-                        res.set(cn, v.to_string())?;
-                    }
+                    set_map!(row, res, cn, rust_decimal::Decimal, |v| v.to_string())
                 }
                 "BINARY" | "VARBINARY" | "TINYBLOB" | "BLOB" | "MEDIUMBLOB" | "LONGBLOB"
-                | "GEOMETRY" => {
-                    let v = row.try_get::<Option<Vec<u8>>, &str>(cn)?;
-                    res.set(cn, v)?;
-                }
+                | "GEOMETRY" => set_opt!(row, res, cn, Vec<u8>),
                 "NULL" => {}
-                _ => {
-                    let value = match row.try_get::<Option<String>, &str>(cn).ok().flatten() {
-                        Some(s) => Some(LuaValue::String(lua.create_string(&s)?)),
-                        None => match row.try_get::<Option<Vec<u8>>, &str>(cn).ok().flatten() {
-                            Some(b) => Some(LuaValue::String(lua.create_string(&b)?)),
-                            None => None,
-                        },
-                    };
-                    if let Some(v) = value {
-                        res.set(cn, v)?;
-                    }
-                }
+                _ => set_fallback!(row, res, lua, cn, cn),
             }
         }
         Ok(res)

@@ -110,6 +110,14 @@ fn script_threads(script: &Path) -> anyhow::Result<Option<usize>> {
     Ok(threads)
 }
 
+/// Run/Ls 两臂共用的项目上下文; 必须按命令在 match 内调用 (`rua lua` 无项目上下文, 先取会误报)
+fn project_ctx(project: &Option<(Context, usize)>) -> anyhow::Result<&Context> {
+    let (ctx, _) = project
+        .as_ref()
+        .ok_or_else(|| anyhow::anyhow!("project context not loaded"))?;
+    Ok(ctx)
+}
+
 fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
     // 调度器线程数必须在运行时建立前确定: 项目模式先同步执行清单 (project.threads), 裸脚本读头部指令 (--@rua threads=)
@@ -167,17 +175,11 @@ fn main() -> anyhow::Result<()> {
                 Some(name) => ProjectModule::add_dep(&name)?,
             },
             Some(Commands::Run { task, args }) => {
-                let (ctx, _) = project
-                    .as_ref()
-                    .ok_or_else(|| anyhow::anyhow!("project context not loaded"))?;
-                ctx.run_task(task.as_deref(), &args).await?
+                project_ctx(&project)?
+                    .run_task(task.as_deref(), &args)
+                    .await?
             }
-            Some(Commands::Ls) => {
-                let (ctx, _) = project
-                    .as_ref()
-                    .ok_or_else(|| anyhow::anyhow!("project context not loaded"))?;
-                ctx.list_tasks().await?
-            }
+            Some(Commands::Ls) => project_ctx(&project)?.list_tasks().await?,
         }
         Ok(())
     })

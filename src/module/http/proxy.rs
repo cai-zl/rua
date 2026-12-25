@@ -10,8 +10,8 @@ use axum::{
 use mlua::prelude::*;
 use reqwest::{Client, StatusCode, redirect::Policy};
 
-use super::server::{ProxyTarget, StreamBody, UpgradeTunnel};
-use crate::core::lua_err;
+use super::server::proxy_types::{ProxyTarget, StreamBody, UpgradeTunnel};
+use crate::core::{lua_err, rt_err};
 
 /// 代理专用客户端: 上游一律 HTTP/1.1 (协议升级只在 HTTP/1.1 上成立, https 上不能让 ALPN 协商成 h2);
 /// 不跟随重定向 (上游 3xx 原样回传); 不设总超时 (长连接流 / 隧道会被整体切断), 只限连接阶段
@@ -61,13 +61,12 @@ fn wants_upgrade(headers: &LuaTable) -> bool {
 
 /// 502 响应表 (上游连不上 / URL 非法 / 要求切换协议); 错误文本作响应体, 与 handler 报错回 500 同一口径
 fn gateway(lua: &Lua, err: &str) -> LuaResult<LuaTable> {
-    let t = lua.create_table()?;
-    t.raw_set("status", 502)?;
-    let headers = lua.create_table()?;
-    headers.raw_set("content-type", "text/plain; charset=utf-8")?;
-    t.raw_set("headers", headers)?;
-    t.raw_set("body", format!("upstream request failed: {err}"))?;
-    Ok(t)
+    super::resp_table(
+        lua,
+        502,
+        &[("content-type", "text/plain; charset=utf-8")],
+        format!("upstream request failed: {err}"),
+    )
 }
 
 impl ProxyTarget {
@@ -104,8 +103,8 @@ fn headers_table(lua: &Lua, headers: &HeaderMap) -> LuaResult<LuaTable> {
             }
             LuaValue::Table(arr) => arr.raw_set(arr.raw_len() + 1, v)?,
             _ => {
-                return Err(LuaError::RuntimeError(
-                    "header values are only ever set to a string or an array".to_string(),
+                return Err(rt_err(
+                    "header values are only ever set to a string or an array",
                 ));
             }
         }

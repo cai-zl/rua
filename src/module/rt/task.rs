@@ -3,6 +3,7 @@ use std::time::Duration;
 
 use mlua::prelude::*;
 
+use crate::core::rt_err;
 use crate::core::state::RuntimeState;
 use crate::module::LuaModule;
 
@@ -74,9 +75,7 @@ impl TaskModule {
                 let expr = match &sched {
                     Some(LuaValue::String(s)) => s.to_str()?.to_string(),
                     _ => {
-                        return Err(LuaError::RuntimeError(
-                            "cron task requires an expression".to_string(),
-                        ));
+                        return Err(rt_err("cron task requires an expression"));
                     }
                 };
                 // 5 段 (分 时 日 月 周) 补秒位; cron crate 要求秒在最前
@@ -205,8 +204,8 @@ impl TaskModule {
                 self.handler.call_async::<Option<bool>>(args).await?;
                 Ok(())
             }
-            _ => Err(mlua::Error::RuntimeError(
-                "run is only for once tasks, use start() for loop/delay/cron tasks".to_string(),
+            _ => Err(rt_err(
+                "run is only for once tasks, use start() for loop/delay/cron tasks",
             )),
         }
     }
@@ -221,43 +220,34 @@ impl TaskModule {
             TaskType::Loop | TaskType::Delay => {
                 let interval = self.interval.unwrap_or(0);
                 if interval == 0 {
-                    return Err(mlua::Error::RuntimeError(
-                        "task interval cannot be empty".to_string(),
-                    ));
+                    return Err(rt_err("task interval cannot be empty"));
                 }
-                match self.r#type {
-                    TaskType::Delay => Self::spawn_task(
-                        state,
-                        self.handler.clone(),
-                        interval,
-                        FirstRun::Delayed,
-                        Some(1),
-                        self.timeout_ms,
-                        args,
-                    ),
-                    _ => Self::spawn_task(
-                        state,
-                        self.handler.clone(),
-                        interval,
-                        FirstRun::Immediate,
-                        None,
-                        self.timeout_ms,
-                        args,
-                    ),
-                }
+                let (first, times) = match self.r#type {
+                    TaskType::Delay => (FirstRun::Delayed, Some(1)),
+                    _ => (FirstRun::Immediate, None),
+                };
+                Self::spawn_task(
+                    state,
+                    self.handler.clone(),
+                    interval,
+                    first,
+                    times,
+                    self.timeout_ms,
+                    args,
+                )
             }
             TaskType::Cron => Self::spawn_cron(
                 state,
                 self.handler.clone(),
-                self.schedule.clone().ok_or_else(|| {
-                    mlua::Error::RuntimeError("cron task has no schedule".to_string())
-                })?,
+                self.schedule
+                    .clone()
+                    .ok_or_else(|| rt_err("cron task has no schedule"))?,
                 self.timeout_ms,
                 args,
             ),
             TaskType::Once => {
-                return Err(mlua::Error::RuntimeError(
-                    "start is only for loop/delay/cron tasks, use run() for once tasks".to_string(),
+                return Err(rt_err(
+                    "start is only for loop/delay/cron tasks, use run() for once tasks",
                 ));
             }
         };
@@ -275,9 +265,7 @@ impl TaskModule {
         match self.r#type {
             TaskType::Delay => {}
             _ => {
-                return Err(mlua::Error::RuntimeError(
-                    "repeat only delay task are supported".to_string(),
-                ));
+                return Err(rt_err("repeat only delay task are supported"));
             }
         }
         if count == 0 {
@@ -285,9 +273,7 @@ impl TaskModule {
         }
         let interval = self.interval.unwrap_or(0);
         if interval == 0 {
-            return Err(mlua::Error::RuntimeError(
-                "task interval cannot be empty".to_string(),
-            ));
+            return Err(rt_err("task interval cannot be empty"));
         }
         let handle = Self::spawn_task(
             state,

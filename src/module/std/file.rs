@@ -4,6 +4,7 @@ use mlua::prelude::*;
 use tokio::fs;
 use tokio::io::AsyncWriteExt;
 
+use crate::core::rt_err;
 use crate::module::LuaModule;
 
 pub struct FileModule;
@@ -36,7 +37,7 @@ impl FileModule {
         let modified_ms = m
             .modified()?
             .duration_since(std::time::UNIX_EPOCH)
-            .map_err(|_| LuaError::RuntimeError("modified time not available".to_string()))?
+            .map_err(|_| rt_err("modified time not available"))?
             .as_millis() as i64;
         t.set("modified_ms", modified_ms)?;
         Ok(t)

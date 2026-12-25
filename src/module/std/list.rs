@@ -1,5 +1,6 @@
 use mlua::prelude::*;
 
+use crate::core::rt_err;
 use crate::module::LuaModule;
 
 /// 为Lua提供数组
@@ -35,7 +36,7 @@ impl ListModule {
 
     fn set(_lua: &Lua, this: &mut ListModule, (index, value): (usize, LuaValue)) -> LuaResult<()> {
         let Some(i) = index.checked_sub(1) else {
-            return Err(LuaError::RuntimeError("index starts at 1".to_string()));
+            return Err(rt_err("index starts at 1"));
         };
         if i >= this.inner.len() {
             return Err(LuaError::RuntimeError(format!(
@@ -53,7 +54,7 @@ impl ListModule {
         (index, value): (usize, LuaValue),
     ) -> LuaResult<()> {
         let Some(i) = index.checked_sub(1) else {
-            return Err(LuaError::RuntimeError("index starts at 1".to_string()));
+            return Err(rt_err("index starts at 1"));
         };
         if i > this.inner.len() {
             return Err(LuaError::RuntimeError(format!(
@@ -67,7 +68,7 @@ impl ListModule {
 
     fn remove(_lua: &Lua, this: &mut ListModule, index: usize) -> LuaResult<Option<LuaValue>> {
         let Some(i) = index.checked_sub(1) else {
-            return Err(LuaError::RuntimeError("index starts at 1".to_string()));
+            return Err(rt_err("index starts at 1"));
         };
         if i >= this.inner.len() {
             return Ok(None);

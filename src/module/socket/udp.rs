@@ -4,7 +4,7 @@ use anyhow::Context;
 use mlua::prelude::*;
 
 use super::timed;
-use crate::core::lua_err;
+use crate::core::{lua_err, rt_err};
 use crate::module::LuaModule;
 
 /// recvfrom 默认缓冲: 最大 UDP 报文长度, 调用方传更小的 size 时超出部分被截断丢弃
@@ -82,7 +82,7 @@ impl LuaUserData for UdpSocket {
             if this.inner.lock().is_some() {
                 Ok(this.inner.local.clone())
             } else {
-                Err(LuaError::RuntimeError("udp socket closed".to_string()))
+                Err(rt_err("udp socket closed"))
             }
         });
         methods.add_method_mut("close", |_, this, _: ()| {

@@ -3,16 +3,17 @@ use std::sync::Arc;
 use mlua::prelude::*;
 use tokio::sync::RwLock;
 
+use crate::core::rt_err;
 use crate::module::LuaModule;
 #[cfg(feature = "redis")]
 use crate::module::cache::redis::{self, RedisState};
+#[cfg(feature = "redis")]
+use crate::module::{app_state, expect_module};
 
 /// cache.set / redis.set 共用的 TTL 校验
 pub(crate) fn check_ttl(ttl_ms: Option<u64>) -> LuaResult<()> {
     if ttl_ms == Some(0) {
-        return Err(LuaError::RuntimeError(
-            "ttl must be greater than 0".to_string(),
-        ));
+        return Err(rt_err("ttl must be greater than 0"));
     }
     Ok(())
 }
@@ -26,7 +27,7 @@ pub enum Backend {
 
 #[cfg(feature = "redis")]
 fn not_bound() -> LuaError {
-    LuaError::RuntimeError("cache not bound: cache.use(require('redis'))".into())
+    rt_err("cache not bound: cache.use(require('redis'))")
 }
 
 pub struct CacheModule {
@@ -73,8 +74,8 @@ impl LuaModule for CacheModule {
                 lua.create_async_function(move |lua, module: LuaTable| {
                     let m = m.clone();
                     async move {
-                        redis::expect_module(&lua, &module)?;
-                        let state = redis::state(&lua)?;
+                        expect_module(&lua, &module, "cache", "redis")?;
+                        let state = app_state::<RedisState>(&lua, "redis")?;
                         // 切换存储: 原本地条目不再可见 (不迁移)
                         *m.inner.write().await = Backend::Redis(state);
                         Ok(())

@@ -2,6 +2,7 @@ use getrandom::fill;
 use mlua::prelude::*;
 use uuid::Uuid;
 
+use crate::core::rt_err;
 use crate::module::LuaModule;
 
 const DEFAULT_ALPHABET: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
@@ -28,7 +29,7 @@ impl RandomModule {
     /// n 个密码学随机字节
     fn bytes(lua: &Lua, n: i64) -> LuaResult<LuaString> {
         if n < 0 {
-            return Err(LuaError::RuntimeError("n must be >= 0".to_string()));
+            return Err(rt_err("n must be >= 0"));
         }
         #[allow(
             clippy::cast_sign_loss,
@@ -48,12 +49,12 @@ impl RandomModule {
     )]
     fn int(_: &Lua, (min, max): (Option<i64>, Option<i64>)) -> LuaResult<i64> {
         let (lo, hi) = match (min, max) {
-            (None, _) => return Err(LuaError::RuntimeError("max must be an integer".to_string())),
+            (None, _) => return Err(rt_err("max must be an integer")),
             (Some(m), None) => (0, m),
             (Some(a), Some(b)) => (a, b),
         };
         if hi < lo {
-            return Err(LuaError::RuntimeError("max must be >= min".to_string()));
+            return Err(rt_err("max must be >= min"));
         }
         // lo 为负时 `lo as u128` 是补码符号扩展, 差值仍恰好为非负的 hi - lo
         let range = (hi as u128).wrapping_sub(lo as u128) + 1;
@@ -69,7 +70,7 @@ impl RandomModule {
     )]
     fn string(_: &Lua, (n, alphabet): (i64, Option<String>)) -> LuaResult<String> {
         if n < 0 {
-            return Err(LuaError::RuntimeError("n must be >= 0".to_string()));
+            return Err(rt_err("n must be >= 0"));
         }
         let chars: Vec<char> = alphabet
             .as_deref()
@@ -77,9 +78,7 @@ impl RandomModule {
             .chars()
             .collect();
         if chars.is_empty() {
-            return Err(LuaError::RuntimeError(
-                "alphabet must not be empty".to_string(),
-            ));
+            return Err(rt_err("alphabet must not be empty"));
         }
         let mut s = String::with_capacity(n as usize);
         for _ in 0..n {
