@@ -23,6 +23,15 @@ struct ProjectState {
 
 pub struct ProjectModule;
 
+/// module_list! 清单行格式统一为 dir::file::Ty (见 module/mod.rs); feature-less 的本文件经此自引用提供三段路径
+#[allow(
+    clippy::module_inception,
+    reason = "module_list! 清单统一 dir::file::Ty 行格式, feature-less 的 group 文件经此别名自引用"
+)]
+pub(crate) mod project {
+    pub(crate) use super::ProjectModule;
+}
+
 /// 脚手架布局: Simple = rua.lua + main.lua + src/app.lua; Full 追加 etc/config.toml、ext/、tests/、scripts/、README.md、.gitignore
 #[derive(Clone, Copy)]
 pub(crate) enum Layout {

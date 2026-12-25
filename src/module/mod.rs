@@ -5,13 +5,45 @@ use mlua::prelude::{Lua, LuaError, LuaTable};
 /// 新增模块步骤:
 /// 1. 在 src/module/<目录>/ 下新建文件并实现本 trait (目录 = 一个 Cargo feature)
 /// 2. 该模块的第三方依赖在 Cargo.toml [features] 里挂到目录 feature 上
-/// 3. 在本文件加带 #[cfg(feature)] 的 use, 把类型加入下方 [BUILTIN] 表 (同样带 cfg), 名字加入 [ALL]
+/// 3. 在本文件 module_list! 清单加一行: <目录>::<文件>::<Type>Module => "<feature>" (feature 驱动 cfg 门控与"未编译进"提示; any() 门控写显式 #[cfg] 前缀, 无条件编译不带后缀; 行均三段路径, feature-less 文件自引用别名)
 pub trait LuaModule {
     /// 注册到 Lua 的 require 名称 (用于错误信息)
     const NAME: &'static str;
 
     /// 注册模块内容; 需要全局状态的模块在此自行 Box::leak
     fn registry(lua: &'static Lua) -> anyhow::Result<()>;
+}
+
+/// 内置模块清单 (单一来源): 一行一个模块, 生成 ALL / MODULE_FEATURE / BUILTIN。
+/// 行格式: `<目录>::<文件>::<Type>Module => "<feature>"` — require 名取文件名 (Module Layout
+/// Rules 规则 1, all_names_cover_builtin 测试据此校验), feature 同时驱动 BUILTIN 行的 cfg
+/// 门控与"未编译进"报错提示 (enable 它即可用)。
+/// 例外: any() 门控的门面 (db/http) 写显式 #[cfg(...)] 前缀且不带 `=> "<feature>"` 后缀
+/// (二者互斥, 同时出现会双重门控); 无条件编译的模块 (project) 不带后缀。
+/// 任何行都须三段路径; feature-less 的 group 文件经自引用别名提供 (见 project.rs)。
+/// 声明顺序即注册顺序 (有语义: 后端先于门面注册)。
+macro_rules! module_list {
+    ($(
+        $(#[cfg($cfg:meta)])?
+        $dir:ident :: $file:ident :: $ty:ident $(=> $feat:literal)?
+    ),+ $(,)?) => {
+        /// 全部内置模块名 (与 feature 无关): contract test 据此区分"未编译进本次构建"与"不存在"; 运行时据此为未编译进的模块挂 preload 报错钩子。
+        /// 顺序 = 声明序 (= 注册序, 与 BUILTIN 一致); 无消费方依赖顺序 (旧字母序有意放弃)
+        pub(crate) const ALL: &[&str] = &[$( stringify!($file) ),+];
+
+        /// (模块名, 提供它的 feature); missing_builtin 的提示用, 未列出的回落到模块名
+        const MODULE_FEATURE: &[(&str, &str)] =
+            &[$( $( (stringify!($file), $feat), )? )+];
+
+        /// 内置模块表: rua lua 按此全量注册, 项目模式按 project.dep 声明按名注册; 未启用的 feature 不在表里
+        pub(crate) const BUILTIN: &[(&str, RegistryFn)] = &[
+            $(
+                $(#[cfg($cfg)])?
+                $(#[cfg(feature = $feat)])?
+                (<$dir::$file::$ty>::NAME, <$dir::$file::$ty>::registry),
+            )+
+        ];
+    };
 }
 
 #[cfg(feature = "archive")]
@@ -34,130 +66,46 @@ pub(crate) mod std;
 #[cfg(feature = "ws")]
 pub(crate) mod ws;
 
-#[cfg(feature = "archive")]
-use self::archive::{tar::TarModule, zip::ZipModule};
-#[cfg(feature = "cache")]
-use self::cache::cache::CacheModule;
-#[cfg(feature = "redis")]
-use self::cache::redis::RedisModule;
-#[cfg(any(feature = "mysql", feature = "pgsql", feature = "sqlite"))]
-use self::db::db::DbModule;
-#[cfg(feature = "mysql")]
-use self::db::mysql::MysqlModule;
-#[cfg(feature = "pgsql")]
-use self::db::pgsql::PgsqlModule;
-#[cfg(feature = "sqlite")]
-use self::db::sqlite::SqliteModule;
-#[cfg(any(feature = "http-client", feature = "http-server"))]
-use self::http::http::HttpModule;
-#[cfg(feature = "mq")]
-use self::mq::{mq::MqModule, mqtt::MqttModule};
-use self::project::ProjectModule;
-#[cfg(feature = "rt")]
-use self::rt::{ext::ExtModule, rt::RtModule, task::TaskModule};
-#[cfg(feature = "socket")]
-use self::socket::{tcp::TcpModule, udp::UdpModule};
-#[cfg(feature = "std")]
-use self::std::{
-    base64::Base64Module, chan::ChanModule, cmd::CmdModule, config::ConfigModule, env::EnvModule,
-    file::FileModule, geo::GeoModule, hash::HashModule, hex::HexModule, list::ListModule,
-    log::LogModule, path::PathModule, random::RandomModule, serde::SerdeModule, str::StrModule,
-    time::TimeModule, uri::UriModule,
-};
-#[cfg(feature = "ws")]
-use self::ws::ws::WsModule;
-
-/// 全部内置模块名 (与 feature 无关, 字母序): contract test 据此区分"未编译进本次构建"与"不存在"; 运行时据此为未编译进的模块挂 preload 报错钩子
-pub(crate) const ALL: &[&str] = &[
-    "base64", "cache", "chan", "cmd", "config", "db", "env", "ext", "file", "geo", "hash", "hex",
-    "http", "list", "log", "mq", "mqtt", "mysql", "path", "pgsql", "project", "random", "redis",
-    "rt", "serde", "sqlite", "str", "tar", "task", "tcp", "time", "udp", "uri", "ws", "zip",
-];
-
-/// 名字与提供它的 Cargo feature 不同的内置模块 (其余 feature 与模块同名); 仅用于"未编译进"错误提示
-const MODULE_FEATURE: &[(&str, &str)] = &[
-    ("mqtt", "mq"),
-    ("tar", "archive"),
-    ("tcp", "socket"),
-    ("udp", "socket"),
-    ("zip", "archive"),
-];
-
 /// 模块注册函数 (BUILTIN 第二列)
 pub(crate) type RegistryFn = fn(&'static Lua) -> anyhow::Result<()>;
 
-/// 内置模块表 (唯一来源): rua lua 按此全量注册, 项目模式按 project.dep 声明按名注册; 未启用的 feature 不在表里
-pub(crate) const BUILTIN: &[(&str, RegistryFn)] = &[
-    #[cfg(feature = "cache")]
-    (CacheModule::NAME, CacheModule::registry),
-    #[cfg(feature = "mq")]
-    (MqttModule::NAME, MqttModule::registry),
-    #[cfg(feature = "mq")]
-    (MqModule::NAME, MqModule::registry),
-    #[cfg(feature = "mysql")]
-    (MysqlModule::NAME, MysqlModule::registry),
-    #[cfg(any(feature = "mysql", feature = "pgsql", feature = "sqlite"))]
-    (DbModule::NAME, DbModule::registry),
-    #[cfg(feature = "pgsql")]
-    (PgsqlModule::NAME, PgsqlModule::registry),
-    #[cfg(feature = "sqlite")]
-    (SqliteModule::NAME, SqliteModule::registry),
-    #[cfg(feature = "redis")]
-    (RedisModule::NAME, RedisModule::registry),
-    #[cfg(feature = "std")]
-    (SerdeModule::NAME, SerdeModule::registry),
-    #[cfg(feature = "std")]
-    (ConfigModule::NAME, ConfigModule::registry),
-    #[cfg(feature = "std")]
-    (TimeModule::NAME, TimeModule::registry),
-    #[cfg(feature = "std")]
-    (EnvModule::NAME, EnvModule::registry),
-    #[cfg(feature = "std")]
-    (LogModule::NAME, LogModule::registry),
-    #[cfg(feature = "rt")]
-    (TaskModule::NAME, TaskModule::registry),
-    #[cfg(feature = "std")]
-    (ListModule::NAME, ListModule::registry),
-    #[cfg(feature = "rt")]
-    (RtModule::NAME, RtModule::registry),
-    #[cfg(feature = "rt")]
-    (ExtModule::NAME, ExtModule::registry),
-    #[cfg(feature = "std")]
-    (StrModule::NAME, StrModule::registry),
-    #[cfg(feature = "std")]
-    (CmdModule::NAME, CmdModule::registry),
-    #[cfg(feature = "std")]
-    (GeoModule::NAME, GeoModule::registry),
-    #[cfg(feature = "std")]
-    (FileModule::NAME, FileModule::registry),
-    #[cfg(feature = "archive")]
-    (TarModule::NAME, TarModule::registry),
-    #[cfg(feature = "archive")]
-    (ZipModule::NAME, ZipModule::registry),
-    #[cfg(any(feature = "http-client", feature = "http-server"))]
-    (HttpModule::NAME, HttpModule::registry),
-    #[cfg(feature = "socket")]
-    (TcpModule::NAME, TcpModule::registry),
-    #[cfg(feature = "socket")]
-    (UdpModule::NAME, UdpModule::registry),
-    (ProjectModule::NAME, ProjectModule::registry),
-    #[cfg(feature = "std")]
-    (ChanModule::NAME, ChanModule::registry),
-    #[cfg(feature = "std")]
-    (Base64Module::NAME, Base64Module::registry),
-    #[cfg(feature = "std")]
-    (HashModule::NAME, HashModule::registry),
-    #[cfg(feature = "std")]
-    (HexModule::NAME, HexModule::registry),
-    #[cfg(feature = "std")]
-    (PathModule::NAME, PathModule::registry),
-    #[cfg(feature = "std")]
-    (RandomModule::NAME, RandomModule::registry),
-    #[cfg(feature = "std")]
-    (UriModule::NAME, UriModule::registry),
-    #[cfg(feature = "ws")]
-    (WsModule::NAME, WsModule::registry),
-];
+module_list! {
+    cache::cache::CacheModule => "cache",
+    mq::mqtt::MqttModule => "mq",
+    mq::mq::MqModule => "mq",
+    db::mysql::MysqlModule => "mysql",
+    #[cfg(any(feature = "mysql", feature = "pgsql", feature = "sqlite"))] db::db::DbModule,
+    db::pgsql::PgsqlModule => "pgsql",
+    db::sqlite::SqliteModule => "sqlite",
+    cache::redis::RedisModule => "redis",
+    std::serde::SerdeModule => "std",
+    std::config::ConfigModule => "std",
+    std::time::TimeModule => "std",
+    std::env::EnvModule => "std",
+    std::log::LogModule => "std",
+    rt::task::TaskModule => "rt",
+    std::list::ListModule => "std",
+    rt::rt::RtModule => "rt",
+    rt::ext::ExtModule => "rt",
+    std::str::StrModule => "std",
+    std::cmd::CmdModule => "std",
+    std::geo::GeoModule => "std",
+    std::file::FileModule => "std",
+    archive::tar::TarModule => "archive",
+    archive::zip::ZipModule => "archive",
+    #[cfg(any(feature = "http-client", feature = "http-server"))] http::http::HttpModule,
+    socket::tcp::TcpModule => "socket",
+    socket::udp::UdpModule => "socket",
+    project::project::ProjectModule,
+    std::chan::ChanModule => "std",
+    std::base64::Base64Module => "std",
+    std::hash::HashModule => "std",
+    std::hex::HexModule => "std",
+    std::path::PathModule => "std",
+    std::random::RandomModule => "std",
+    std::uri::UriModule => "std",
+    ws::ws::WsModule => "ws",
+}
 
 /// 依次注册全部内置模块, 任一失败则返回带模块名的错误
 pub fn register_module(lua: &'static Lua) -> anyhow::Result<()> {
@@ -263,5 +211,13 @@ mod test {
         );
         assert!(msg.contains("rebuild with --features "), "{msg}");
         assert!(!msg.contains("stack overflow"), "{msg}");
+    }
+
+    /// std/rt 成员的"未编译进"提示必须指向真实 feature (此前回落到模块名, 提示不存在的 feature)
+    #[cfg(not(feature = "std"))]
+    #[test]
+    fn missing_hint_names_real_feature() {
+        let msg = super::missing_builtin("serde").expect("serde 未编译时应有提示");
+        assert!(msg.contains("rebuild with --features std"), "{msg}");
     }
 }
